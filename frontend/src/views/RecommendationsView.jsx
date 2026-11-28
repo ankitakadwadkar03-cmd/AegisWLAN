@@ -1,4 +1,4 @@
-import React from 'react'
+﻿import React from 'react'
 import {
   formatConfidence,
   getRecommendationBadgeClass,
@@ -236,6 +236,13 @@ export const RecommendationsView = ({
               >
                 2.4 GHz Band
               </button>
+              <button
+                type="button"
+                className={`filter-chip ${recommendationFilter === '6ghz' ? 'active' : ''}`}
+                onClick={() => setRecommendationFilter('6ghz')}
+              >
+                6 GHz Band
+              </button>
             </div>
 
             <div className="sort-select-group" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -436,3 +443,5 @@ export const RecommendationsView = ({
     </div>
   )
 }
+
+

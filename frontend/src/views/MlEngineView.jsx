@@ -83,9 +83,18 @@ export const MlEngineView = ({
   setActiveView,
   networks = [],
   mlTestRuns = [],
+  onAnalyzeNetwork,
+  activeAnalysis = null,
+  analysisResult = null,
+  analysisCleanupStatus = null,
+  analysisCleanupError = null,
+  analysisLoading = false,
+  analysisError = '',
+  onClearAnalysisResult,
 }) => {
   const [selectedNetworkDetails, setSelectedNetworkDetails] = useState(null)
   const [showExtractedFeatures, setShowExtractedFeatures] = useState(false)
+  const [showAnalysisFeatures, setShowAnalysisFeatures] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
 
   const features = mlSchemaInfo?.features || []
@@ -112,6 +121,22 @@ export const MlEngineView = ({
         <div className="error-banner-box">
           <IconAlertTriangle size={16} />
           <span>{mlDetectionError}</span>
+        </div>
+      )}
+      {mlEngineTab === 'live' && analysisError && (
+        <div className="error-banner-box" style={{ borderLeft: '4px solid var(--severity-high, #ef4444)' }}>
+          <IconAlertTriangle size={16} />
+          <span style={{ flex: 1 }}>{analysisError}</span>
+          {onClearAnalysisResult && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ marginLeft: 'auto', padding: '2px 8px' }}
+              onClick={onClearAnalysisResult}
+            >
+              Dismiss
+            </button>
+          )}
         </div>
       )}
       {mlEngineTab === 'evaluation' && mlTestingError && (
@@ -208,6 +233,250 @@ export const MlEngineView = ({
          ========================================================================= */}
       {mlEngineTab === 'live' && (
         <div className="ml-tab-body">
+          {/* TARGETED INTRUSION ANALYSIS IN PROGRESS CARD */}
+          {activeAnalysis && (
+            <div
+              className="panel genuine-inference-panel"
+              style={{ borderLeft: '4px solid var(--accent-primary, #3b82f6)', marginBottom: '16px' }}
+            >
+              <div className="panel-header">
+                <div className="control-title-group">
+                  <h3 className="section-title">
+                    Targeted Analysis Active: {activeAnalysis.ssid || 'Selected Access Point'} ({activeAnalysis.bssid})
+                  </h3>
+                  <span className="badge badge-subsystem-awid3">
+                    <IconActivity size={12} /> {activeAnalysis.status}
+                  </span>
+                  <span className="badge badge-default">Channel {activeAnalysis.channel}</span>
+                </div>
+              </div>
+              <div style={{ padding: '8px 0' }}>
+                <p style={{ margin: '0 0 6px 0', fontSize: '13px' }}>
+                  <strong>Current Stage:</strong> {activeAnalysis.phase}
+                </p>
+                <p style={{ margin: 0, fontSize: '12px', color: 'var(--text-muted)' }}>
+                  Capturing 802.11 frames, verifying To DS / From DS frame attribution, and computing temporal burst metrics without fabricating features.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* TARGETED INTRUSION ANALYSIS VERDICT CARD */}
+          {analysisResult && (
+            <div
+              className="panel genuine-inference-panel"
+              style={{
+                borderLeft:
+                  analysisResult.verdict === 'ATTACK'
+                    ? '4px solid var(--severity-high, #ef4444)'
+                    : analysisResult.verdict === 'NORMAL'
+                    ? '4px solid var(--severity-low, #22c55e)'
+                    : '4px solid var(--text-muted, #f59e0b)',
+                marginBottom: '16px',
+              }}
+            >
+              <div className="panel-header">
+                <div className="control-title-group">
+                  <h3 className="section-title">
+                    Targeted Analysis Verdict: {analysisResult.ssid} ({analysisResult.bssid})
+                  </h3>
+                  <span
+                    className={`badge ${
+                      analysisResult.verdict === 'ATTACK'
+                        ? 'badge-severity-high'
+                        : analysisResult.verdict === 'NORMAL'
+                        ? 'badge-status-resolved'
+                        : 'badge-default'
+                    }`}
+                  >
+                    {analysisResult.verdict === 'ATTACK'
+                      ? 'ATTACK DETECTED'
+                      : analysisResult.verdict === 'NORMAL'
+                      ? 'NORMAL TRAFFIC'
+                      : 'INSUFFICIENT DATA'}
+                  </span>
+                  {analysisCleanupStatus && (
+                    <span
+                      className={`badge ${
+                        analysisCleanupStatus === 'RESTORED'
+                          ? 'badge-status-resolved'
+                          : 'badge-severity-high'
+                      }`}
+                    >
+                      {analysisCleanupStatus === 'RESTORED' ? 'Adapter Restored' : 'Cleanup Incomplete'}
+                    </span>
+                  )}
+                </div>
+                {onClearAnalysisResult && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onClearAnalysisResult}
+                  >
+                    Close Verdict
+                  </button>
+                )}
+              </div>
+
+              <div className="telemetry-strip-grid" style={{ marginTop: '10px' }}>
+                <article className="telemetry-card">
+                  <span className="telemetry-card-label">Classification Verdict</span>
+                  <strong
+                    className="telemetry-card-val"
+                    style={{
+                      fontSize: '16px',
+                      color:
+                        analysisResult.verdict === 'ATTACK'
+                          ? 'var(--severity-high, #ef4444)'
+                          : analysisResult.verdict === 'NORMAL'
+                          ? 'var(--severity-low, #22c55e)'
+                          : 'var(--text-muted)',
+                    }}
+                  >
+                    {analysisResult.verdict}
+                  </strong>
+                  <span className="telemetry-card-sub">
+                    {analysisResult.verdict === 'ATTACK'
+                      ? 'Malicious frame burst detected'
+                      : analysisResult.verdict === 'NORMAL'
+                      ? 'Standard 802.11 traffic pattern'
+                      : 'Insufficient packets for inference'}
+                  </span>
+                </article>
+
+                <article className="telemetry-card">
+                  <span className="telemetry-card-label">Normal / Attack Probability</span>
+                  <strong className="telemetry-card-val" style={{ fontSize: '15px' }}>
+                    {analysisResult.normal_probability !== null && analysisResult.normal_probability !== undefined
+                      ? `${(analysisResult.normal_probability * 100).toFixed(1)}% / ${(analysisResult.attack_probability * 100).toFixed(1)}%`
+                      : '--'}
+                  </strong>
+                  <span className="telemetry-card-sub">AWID3 Random Forest Confidence</span>
+                </article>
+
+                <article className="telemetry-card">
+                  <span className="telemetry-card-label">Traffic Sampling Window</span>
+                  <strong className="telemetry-card-val" style={{ fontSize: '15px' }}>
+                    {analysisResult.packet_count} packets / {analysisResult.duration_seconds}s
+                  </strong>
+                  <span className="telemetry-card-sub">
+                    Min threshold: {analysisResult.threshold} pkts (Ch {analysisResult.channel})
+                  </span>
+                </article>
+
+                <article className="telemetry-card">
+                  <span className="telemetry-card-label">Frame Breakdown</span>
+                  <strong className="telemetry-card-val" style={{ fontSize: '13px' }}>
+                    B:{analysisResult.observed_counts?.beacons || 0} | D:{analysisResult.observed_counts?.data || 0} | De:{analysisResult.observed_counts?.deauth || 0} | Dis:{analysisResult.observed_counts?.disassoc || 0}
+                  </strong>
+                  <span className="telemetry-card-sub">
+                    Retries: {analysisResult.observed_counts?.retry || 0}
+                  </span>
+                </article>
+              </div>
+
+              {analysisCleanupStatus && (
+                <div
+                  style={{
+                    marginTop: '10px',
+                    padding: '8px 12px',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    lineHeight: '1.4',
+                    background:
+                      analysisCleanupStatus === 'RESTORED'
+                        ? 'rgba(34, 197, 94, 0.08)'
+                        : 'rgba(239, 68, 68, 0.08)',
+                    border:
+                      analysisCleanupStatus === 'RESTORED'
+                        ? '1px solid rgba(34, 197, 94, 0.25)'
+                        : '1px solid rgba(239, 68, 68, 0.25)',
+                    color:
+                      analysisCleanupStatus === 'RESTORED'
+                        ? 'var(--severity-low, #22c55e)'
+                        : 'var(--severity-high, #ef4444)',
+                  }}
+                >
+                  <strong>
+                    {analysisCleanupStatus === 'RESTORED'
+                      ? 'Adapter Restoration Verified: '
+                      : 'Adapter Cleanup Notice: '}
+                  </strong>
+                  <span>
+                    {analysisCleanupStatus === 'RESTORED'
+                      ? 'Wireless interface returned to managed mode and verified by backend.'
+                      : (analysisCleanupError
+                          ? `${analysisCleanupError} (Prediction results remain valid.)`
+                          : 'Adapter cleanup or restoration could not be verified by backend. Prediction results remain valid.')}
+                  </span>
+                </div>
+              )}
+
+              {analysisResult.message && (
+                <div style={{ marginTop: '10px', fontSize: '13px', color: 'var(--text-muted)' }}>
+                  {analysisResult.message}
+                </div>
+              )}
+
+              {/* Factual Traffic Window Context Note */}
+              <div
+                style={{
+                  marginTop: '12px',
+                  padding: '10px 14px',
+                  background: 'var(--bg-secondary, rgba(255,255,255,0.03))',
+                  border: '1px solid var(--border-color, rgba(255,255,255,0.08))',
+                  borderRadius: '6px',
+                  fontSize: '12px',
+                  lineHeight: '1.5',
+                }}
+              >
+                <strong>Traffic Window Context: </strong>
+                {analysisResult.disclaimer ||
+                  'Analysis reflects observed temporal traffic attributed to this BSSID during the capture window. A detected attack indicates malicious traffic targeting or mimicking this BSSID, not that the hardware access point itself is inherently malicious.'}
+              </div>
+
+              {/* Extracted 31 Canonical AWID3 Features */}
+              {analysisResult.features && (
+                <div style={{ marginTop: '12px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setShowAnalysisFeatures((prev) => !prev)}
+                  >
+                    {showAnalysisFeatures ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+                    <span>
+                      {showAnalysisFeatures
+                        ? 'Hide 31 AWID3 Feature Vectors'
+                        : 'Inspect Extracted 31 Canonical AWID3 Features (v3)'}
+                    </span>
+                  </button>
+
+                  {showAnalysisFeatures && (
+                    <div className="features-preview-box" style={{ marginTop: '10px' }}>
+                      <p className="features-box-intro">
+                        Authoritative 31 AWID3 features extracted directly by the pipeline for this window:
+                      </p>
+                      <div className="feature-schema-grid">
+                        {(features.length > 0 ? features : Object.keys(analysisResult.features)).map((feat, idx) => {
+                          const featVal = analysisResult.features[feat]
+                          return (
+                            <div className="schema-chip" key={feat}>
+                              <span className="chip-idx">#{idx + 1}</span>
+                              <span className="chip-name">{feat}:</span>
+                              <strong className="chip-val">
+                                {featVal !== undefined ? formatValue(featVal) : '--'}
+                              </strong>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* STATE D: GENUINE 31-FEATURE INFERENCE CARD (When Live Packet Window Analyzed) */}
           {hasLiveInference && (
             <div className="panel genuine-inference-panel">
@@ -261,7 +530,7 @@ export const MlEngineView = ({
                 <article className="telemetry-card">
                   <span className="telemetry-card-label">Frames Evaluated</span>
                   <strong className="telemetry-card-val">
-                    {formatValue(mlLiveStatus.frame_count ?? mlLiveStatus.packet_count ?? '--')}
+                    {formatValue(mlLiveStatus.total_packets ?? mlLiveStatus.frame_count ?? mlLiveStatus.packet_count ?? '--')}
                   </strong>
                   <span className="telemetry-card-sub">Ingested in window</span>
                 </article>
@@ -269,7 +538,16 @@ export const MlEngineView = ({
                 <article className="telemetry-card">
                   <span className="telemetry-card-label">Timestamp</span>
                   <strong className="telemetry-card-val" style={{ fontSize: '13px' }}>
-                    {formatValue(mlLiveStatus.timestamp ?? 'Real-time Stream')}
+                    {(() => {
+                      if (mlLiveStatus.timestamp) return formatValue(mlLiveStatus.timestamp)
+                      const epoch = mlLiveStatus.window_end ?? mlLiveStatus.window_start
+                      if (epoch !== undefined && epoch !== null && Number.isFinite(Number(epoch))) {
+                        const ms = Number(epoch) < 1e12 ? Number(epoch) * 1000 : Number(epoch)
+                        const d = new Date(ms)
+                        if (!Number.isNaN(d.getTime())) return d.toLocaleString()
+                      }
+                      return 'Real-time Stream'
+                    })()}
                   </strong>
                   <span className="telemetry-card-sub">Latest batch inference</span>
                 </article>
@@ -430,6 +708,8 @@ export const MlEngineView = ({
                       const sig = getValue(net, ['signal', 'Signal']) || '--'
                       const ch = getValue(net, ['channel', 'Channel']) || '--'
                       const isSelected = selectedNetworkDetails?.bssid === bssid
+                      const isAnalyzing = activeAnalysis?.bssid === bssid
+                      const hasResult = analysisResult?.bssid === bssid
 
                       return (
                         <tr
@@ -452,23 +732,56 @@ export const MlEngineView = ({
                           <td>
                             <span className="mono-val">Ch {ch}</span>
                           </td>
-                          {/* STATE C: Truthful Status without synthetic vectors */}
                           <td>
-                            <span className="badge badge-default">
-                              Network discovered — waiting for packet data
-                            </span>
+                            {isAnalyzing ? (
+                              <span className="badge badge-subsystem-awid3">
+                                <IconActivity size={11} /> {activeAnalysis.phase || 'Capturing...'}
+                              </span>
+                            ) : hasResult ? (
+                              <span
+                                className={`badge ${
+                                  analysisResult.verdict === 'ATTACK'
+                                    ? 'badge-severity-high'
+                                    : analysisResult.verdict === 'NORMAL'
+                                    ? 'badge-status-resolved'
+                                    : 'badge-default'
+                                }`}
+                              >
+                                {analysisResult.verdict === 'ATTACK'
+                                  ? 'Attack Detected'
+                                  : analysisResult.verdict === 'NORMAL'
+                                  ? 'Normal Traffic'
+                                  : `Insufficient Data (${analysisResult.packet_count} pkts)`}
+                              </span>
+                            ) : (
+                              <span className="badge badge-default">
+                                Ready for Analysis
+                              </span>
+                            )}
                           </td>
-                          <td style={{ textAlign: 'right' }}>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() =>
-                                setSelectedNetworkDetails(isSelected ? null : { ssid, bssid, sig, ch, ...net })
-                              }
-                            >
-                              <IconInfo size={13} />
-                              <span>{isSelected ? 'Close' : 'Inspect'}</span>
-                            </button>
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={() => onAnalyzeNetwork && onAnalyzeNetwork(bssid)}
+                                disabled={activeAnalysis !== null || analysisLoading}
+                                title={`Capture and evaluate traffic for ${ssid} (${bssid})`}
+                              >
+                                <IconPlay size={12} />
+                                <span>{isAnalyzing ? 'Analyzing...' : 'Analyze This Network'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() =>
+                                  setSelectedNetworkDetails(isSelected ? null : { ssid, bssid, sig, ch, ...net })
+                                }
+                              >
+                                <IconInfo size={13} />
+                                <span>{isSelected ? 'Close' : 'Inspect'}</span>
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       )
@@ -508,9 +821,20 @@ export const MlEngineView = ({
                         The AWID3 intrusion detection model operates on 31 canonical frame-header and temporal burst metrics (such as deauth frame ratios, retry distributions, and sequence delta gaps). Ordinary beacon scan results only provide physical RF properties. To ensure mathematical accuracy and adhere to the project's safeguards, <strong>synthetic features are never fabricated</strong>.
                       </p>
                       <div className="state-c-action-buttons">
+                        {onAnalyzeNetwork && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => onAnalyzeNetwork(selectedNetworkDetails.bssid)}
+                            disabled={activeAnalysis !== null || analysisLoading}
+                          >
+                            <IconPlay size={13} />
+                            <span>Analyze {selectedNetworkDetails.ssid}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="btn btn-primary btn-sm"
+                          className="btn btn-secondary btn-sm"
                           onClick={() => setActiveView('Live Monitor')}
                         >
                           <IconActivity size={13} />

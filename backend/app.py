@@ -47,10 +47,26 @@ from reports.report_service import (
 from ml.wifi_recommendation.inference_service import classify_and_recommend_networks
 from ml.wifi_recommendation.evaluation_service import get_recommendation_model_metadata
 from ml.wifi_recommendation.wifi_connector import attempt_wifi_connection
+from ml.targeted_analyzer import (
+    start_targeted_analysis,
+    get_targeted_analysis_status,
+    get_targeted_analysis_result,
+)
 
 
 app = Flask(__name__)
-CORS(app)
+CORS(app, supports_credentials=True)
+
+# Initialize Authentication, Router & Admin Services
+from auth_service import init_auth_tables, initialize_default_admin
+from router_service import init_router_tables
+init_auth_tables()
+initialize_default_admin()
+init_router_tables()
+
+# Register WIPS Administration & Governance Blueprint
+from admin_service import admin_bp
+app.register_blueprint(admin_bp, url_prefix="/api/admin")
 
 ml_service = create_v3_inference_service()
 
@@ -522,6 +538,69 @@ def wifi_connect():
     password = data.get("password")
     result = attempt_wifi_connection(ssid, password)
     status_code = 200 if result.get("success") else 400
+    return jsonify(result), status_code
+
+
+# -------------------------------------------------------------------------
+# On-Demand Targeted AWID3 Network Analysis Endpoints
+# -------------------------------------------------------------------------
+
+@app.post("/api/ml/network/analyze")
+def ml_network_analyze():
+    """Start on-demand AWID3 intrusion analysis for an individually selected Wi-Fi network."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = {}
+
+    bssid = data.get("bssid")
+
+    if "duration_seconds" in data:
+        duration_val = data["duration_seconds"]
+        if isinstance(duration_val, bool):
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "Invalid duration_seconds: boolean values are not allowed.",
+                        "message": "Invalid duration_seconds: boolean values are not allowed.",
+                    }
+                ),
+                400,
+            )
+        try:
+            duration_seconds = float(duration_val)
+        except (ValueError, TypeError, OverflowError):
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": f"Invalid duration_seconds: could not convert {duration_val!r} to float.",
+                        "message": f"Invalid duration_seconds: could not convert {duration_val!r} to float.",
+                    }
+                ),
+                400,
+            )
+    else:
+        duration_seconds = 10.0
+
+    result, status_code = start_targeted_analysis(
+        bssid=bssid,
+        duration_seconds=duration_seconds,
+    )
+    return jsonify(result), status_code
+
+
+@app.get("/api/ml/network/status")
+def ml_network_status():
+    """Get active targeted analysis status and progress."""
+    status = get_targeted_analysis_status()
+    return jsonify(status)
+
+
+@app.get("/api/ml/network/result/<string:analysis_id>")
+def ml_network_result(analysis_id: str):
+    """Get the completed or failed result of a targeted network analysis job."""
+    result, status_code = get_targeted_analysis_result(analysis_id)
     return jsonify(result), status_code
 
 

@@ -299,3 +299,271 @@ def test_api_patch_incident_not_found(client):
     )
     assert response.status_code == 404
     assert "not found" in response.get_json()["error"].lower()
+
+
+# ============================================================================
+# Stage 1 Forensic Evidence, Migration & Model Preservation Tests
+# ============================================================================
+
+
+def _make_simulated_deauth_packets(
+    count: int = 30,
+    base_ts: float = 1700000000.0,
+    step: float = 0.1,
+    bssid: str = "AA:BB:CC:DD:EE:01",
+    ssid: str = "TestCorpWiFi",
+    source_mac: str = "11:22:33:44:55:66",
+    dest_mac: str = "FF:FF:FF:FF:FF:FF",
+    channel: int = 6,
+    packet_type: str = "Deauthentication",
+):
+    """Build controlled test packet dictionaries for isolated live-inference testing."""
+    packets = []
+    for idx in range(count):
+        packets.append(
+            {
+                "timestamp_epoch": base_ts + (idx * step),
+                "packet_type": packet_type,
+                "source_mac": source_mac,
+                "destination_mac": dest_mac if dest_mac != "FF:FF:FF:FF:FF:FF" else "Broadcast",
+                "bssid": bssid,
+                "ssid": ssid,
+                "frame_type": "Data" if packet_type == "Data" else "Management",
+                "channel": channel,
+                "retry_flag": 0,
+            }
+        )
+    return packets
+
+
+def test_live_inference_preserves_single_entity_forensic_evidence(tmp_path, client):
+    """Verify LiveInferenceBuffer saves observed metadata and 31 features without altering ML prediction."""
+    from ml.inference_service import V3InferenceService
+    from ml.live_inference import LiveInferenceBuffer
+    from ml.v3_feature_schema import V3_FEATURE_COUNT, V3_FEATURE_NAMES
+
+    service = V3InferenceService()
+    packets = _make_simulated_deauth_packets(count=400, step=0.002)
+
+    # Baseline direct prediction from frozen V3InferenceService
+    baseline = service.analyze_window(packets, window_seconds=5.0)
+    assert baseline["feature_count"] == V3_FEATURE_COUNT == 31
+    assert list(baseline["features"].keys()) == V3_FEATURE_NAMES
+    assert baseline["prediction"] == 1
+
+    status_file = tmp_path / "ml_live_status.json"
+    buf = LiveInferenceBuffer(
+        inference_service=service,
+        window_seconds=5.0,
+        status_path=status_file,
+    )
+    for pkt in packets:
+        buf.add_packet(pkt)
+    enriched = buf.flush()
+
+    assert enriched is not None
+    # Verify frozen ML outputs remain identical
+    assert enriched["prediction"] == baseline["prediction"]
+    assert enriched["label"] == baseline["label"]
+    assert pytest.approx(enriched["attack_probability"]) == baseline["attack_probability"]
+    assert pytest.approx(enriched["normal_probability"]) == baseline["normal_probability"]
+    assert enriched["features"] == baseline["features"]
+
+    # Verify stored incident via GET /api/incidents
+    res = client.get("/api/incidents")
+    assert res.status_code == 200
+    items = res.get_json()["incidents"]
+    assert len(items) == 1
+    inc = items[0]
+
+    assert inc["attack_category"] == "Deauth (Observed Frames)"
+    assert inc["observed_bssid"] == "AA:BB:CC:DD:EE:01"
+    assert inc["observed_ssid"] == "TestCorpWiFi"
+    assert inc["observed_source_mac"] == "11:22:33:44:55:66"
+    assert inc["observed_destination_mac"] == "Broadcast"
+    assert inc["observed_channel"] == "6"
+    assert "observed" in inc["attribution_note"].lower()
+    assert inc["evidence_metadata"]["is_ambiguous"] is False
+    assert isinstance(inc["features"], dict)
+    assert len(inc["features"]) == 31
+    assert inc["features"] == baseline["features"]
+
+
+def test_live_inference_handles_multi_entity_ambiguity_and_generic_fallback(tmp_path):
+    """Verify multi-AP/MAC/channel windows report ambiguity honestly and do not invent subtypes."""
+    from ml.live_inference import LiveInferenceBuffer
+
+    class StubAttackService:
+        """Deterministic stub returning prediction=1 for a data-only window (no deauth/disassoc)."""
+
+        def analyze_window(self, packets, window_seconds=5.0):
+            return {
+                "prediction": 1,
+                "label": "Attack",
+                "normal_probability": 0.12,
+                "attack_probability": 0.88,
+                "total_packets": len(packets),
+                "window_start": float(packets[0]["timestamp_epoch"]),
+                "window_end": float(packets[0]["timestamp_epoch"]) + window_seconds,
+                "feature_count": 31,
+                "feature_vector": [0.0] * 31,
+                "features": {
+                    "total_packets": float(len(packets)),
+                    "deauth_count": 0.0,
+                    "disassociation_count": 0.0,
+                    "reassociation_count": 0.0,
+                    "max_deauth_1s": 0.0,
+                    "max_disassoc_1s": 0.0,
+                },
+            }
+
+    packets = (
+        _make_simulated_deauth_packets(
+            count=5,
+            base_ts=1700000100.0,
+            bssid="AA:BB:CC:00:00:01",
+            ssid="NetOne",
+            source_mac="00:11:22:33:44:01",
+            dest_mac="00:11:22:33:44:99",
+            channel=1,
+            packet_type="Data",
+        )
+        + _make_simulated_deauth_packets(
+            count=6,
+            base_ts=1700000101.0,
+            bssid="AA:BB:CC:00:00:02",
+            ssid="NetTwo",
+            source_mac="00:11:22:33:44:02",
+            dest_mac="00:11:22:33:44:98",
+            channel=11,
+            packet_type="Data",
+        )
+    )
+
+    buf = LiveInferenceBuffer(
+        inference_service=StubAttackService(),
+        window_seconds=5.0,
+        status_path=tmp_path / "ml_live_status.json",
+    )
+    for pkt in packets:
+        buf.add_packet(pkt)
+    buf.flush()
+
+    incidents = get_incidents()
+    assert len(incidents) == 1
+    inc = incidents[0]
+
+    assert inc["attack_category"] == "ML-detected anomaly"
+    assert inc["observed_bssid"].startswith("Ambiguous (2 BSSIDs")
+    assert inc["observed_ssid"].startswith("Ambiguous (2 SSIDs")
+    assert inc["observed_source_mac"].startswith("Ambiguous (2 source MACs")
+    assert inc["observed_channel"].startswith("Ambiguous (2 channels")
+    assert "ambiguous" in inc["attribution_note"].lower()
+    meta = inc["evidence_metadata"]
+    assert meta["is_ambiguous"] is True
+    assert meta["unique_counts"]["bssids"] == 2
+    assert meta["unique_counts"]["channels"] == 2
+    assert len(meta["observed_bssids"]) == 2
+
+
+def test_legacy_12_column_migration_idempotency_and_api_compatibility(tmp_path, monkeypatch, client):
+    """Verify additive migration preserves legacy 12-column incidents and can be rerun safely."""
+    legacy_db = tmp_path / "legacy_netshield.db"
+    with sqlite3.connect(legacy_db) as conn:
+        conn.execute(
+            """
+            CREATE TABLE incidents (
+                id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at         TEXT    NOT NULL,
+                prediction         INTEGER NOT NULL,
+                label              TEXT    NOT NULL,
+                attack_probability REAL    NOT NULL,
+                normal_probability REAL    NOT NULL,
+                total_packets      INTEGER NOT NULL,
+                window_start       REAL    NOT NULL,
+                window_end         REAL    NOT NULL,
+                feature_count      INTEGER NOT NULL,
+                severity           TEXT    NOT NULL DEFAULT 'High',
+                status             TEXT    NOT NULL DEFAULT 'New'
+            );
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO incidents (
+                created_at, prediction, label, attack_probability, normal_probability,
+                total_packets, window_start, window_end, feature_count, severity, status
+            ) VALUES (?, 1, 'Attack', 0.91, 0.09, 55, 1650000000.0, 1650000005.0, 31, 'High', 'New');
+            """,
+            ("2025-01-01T00:00:00Z",),
+        )
+        conn.commit()
+
+    monkeypatch.setattr(incident_store, "DB_PATH", legacy_db)
+
+    # Reading before migration must succeed gracefully
+    pre_rows = get_incidents()
+    assert len(pre_rows) == 1
+    assert pre_rows[0]["attack_category"] is None
+    assert pre_rows[0]["features"] is None
+
+    # Run additive migration twice (idempotency check)
+    initialize_database()
+    initialize_database()
+
+    with sqlite3.connect(legacy_db) as conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(incidents);").fetchall()]
+        assert "attack_category" in cols
+        assert "features_json" in cols
+        assert conn.execute("SELECT COUNT(*) FROM incidents;").fetchone()[0] == 1
+
+    # Verify legacy row via GET & PATCH API
+    get_res = client.get("/api/incidents")
+    assert get_res.status_code == 200
+    row = get_res.get_json()["incidents"][0]
+    assert row["id"] == 1
+    assert row["label"] == "Attack"
+    assert row["observed_bssid"] is None
+    assert row["features"] is None
+
+    patch_res = client.patch(
+        "/api/incidents/1",
+        data=json.dumps({"status": "Investigating"}),
+        content_type="application/json",
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.get_json()["incident"]["status"] == "Investigating"
+
+
+def test_reports_compatibility_with_enriched_and_legacy_incidents(monkeypatch, sample_incident_id):
+    """Verify report_service summary, CSV, and PDF generation succeed with mixed incident rows."""
+    import reports.report_service as report_service
+
+    # Add an enriched incident alongside the legacy-shaped sample_incident_id
+    create_incident(
+        {
+            "prediction": 1,
+            "label": "Attack",
+            "attack_probability": 0.96,
+            "normal_probability": 0.04,
+            "total_packets": 80,
+            "window_start": 1700000200.0,
+            "window_end": 1700000205.0,
+            "feature_count": 31,
+            "attack_category": "Deauth (Observed Frames)",
+            "observed_bssid": "AA:BB:CC:DD:EE:01",
+            "observed_ssid": "TestCorpWiFi",
+            "features": {"total_packets": 80.0},
+        }
+    )
+
+    monkeypatch.setattr(report_service, "get_incidents", get_incidents)
+    summary = report_service.get_report_summary()
+    assert summary["incidents"]["total_count"] == 2
+
+    csv_text = report_service.generate_csv_report()
+    assert "Section 5: Security Incidents" in csv_text
+
+    pdf_bytes = report_service.generate_pdf_report()
+    assert pdf_bytes.startswith(b"%PDF")
+

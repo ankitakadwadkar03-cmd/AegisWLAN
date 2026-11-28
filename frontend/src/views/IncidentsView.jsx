@@ -130,7 +130,7 @@ export const IncidentsView = ({
             <input
               type="text"
               className="search-input"
-              placeholder="Search by ID, attack label, severity, or status..."
+              placeholder="Search by ID, attack label, category, BSSID, SSID, or status..."
               value={incidentSearch}
               onChange={(e) => setIncidentSearch(e.target.value)}
               aria-label="Search incidents"
@@ -202,6 +202,7 @@ export const IncidentsView = ({
                   <th>ID</th>
                   <th>Timestamp</th>
                   <th>Detection Verdict</th>
+                  <th>Observed Network</th>
                   <th>Attack Probability</th>
                   <th>Window Frames</th>
                   <th>Severity</th>
@@ -226,9 +227,26 @@ export const IncidentsView = ({
                       </span>
                     </td>
                     <td>
-                      <span className="badge badge-detection">
-                        {formatValue(incident.label ?? incident.prediction)}
-                      </span>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', alignItems: 'flex-start' }}>
+                        <span className="badge badge-detection">
+                          {formatValue(incident.label ?? incident.prediction)}
+                        </span>
+                        {incident.attack_category && (
+                          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                            {incident.attack_category}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '12px' }}>
+                        <span>{incident.observed_ssid || (incident.observed_bssid ? 'SSID N/A' : 'N/A')}</span>
+                        {incident.observed_bssid && (
+                          <span className="mono-val" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                            {incident.observed_bssid}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <span

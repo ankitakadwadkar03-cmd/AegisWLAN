@@ -66,6 +66,8 @@ class V3InferenceService:
                 "window_start": None,
                 "window_end": None,
                 "feature_count": V3_FEATURE_COUNT,
+                "feature_vector": None,
+                "features": None,
                 "error": "No packets provided for inference.",
             }
 
@@ -86,6 +88,15 @@ class V3InferenceService:
             **burst_features,
         }
 
+        missing_canonical = [
+            name for name in V3_FEATURE_NAMES
+            if name not in features or features[name] is None
+        ]
+        if missing_canonical:
+            raise ValueError(
+                f"Extracted feature dictionary is missing canonical AWID3 features: {missing_canonical}"
+            )
+
         vector = features_to_v3_vector(features)
 
         if len(vector) != V3_FEATURE_COUNT:
@@ -100,6 +111,11 @@ class V3InferenceService:
         normal_probability = self._class_probability(probabilities, 0)
         attack_probability = self._class_probability(probabilities, 1)
 
+        actual_features = {
+            name: float(features[name])
+            for name in V3_FEATURE_NAMES
+        }
+
         return {
             "prediction": prediction,
             "label": "Attack" if prediction == 1 else "Normal",
@@ -109,6 +125,8 @@ class V3InferenceService:
             "window_start": window_start,
             "window_end": window_end,
             "feature_count": len(vector),
+            "feature_vector": [float(val) for val in vector],
+            "features": actual_features,
         }
 
     def _validate_and_sort_packets(

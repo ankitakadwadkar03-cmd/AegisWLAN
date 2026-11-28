@@ -135,6 +135,14 @@ function App() {
   const [mlTestRuns, setMlTestRuns] = useState([])
   const [mlSchemaInfo, setMlSchemaInfo] = useState(null)
 
+  // Targeted Network Intrusion Analysis state
+  const [activeAnalysis, setActiveAnalysis] = useState(null)
+  const [analysisResult, setAnalysisResult] = useState(null)
+  const [analysisCleanupStatus, setAnalysisCleanupStatus] = useState(null)
+  const [analysisCleanupError, setAnalysisCleanupError] = useState(null)
+  const [analysisLoading, setAnalysisLoading] = useState(false)
+  const [analysisError, setAnalysisError] = useState('')
+
   // Wi-Fi Recommendation state
   const [recommendationsData, setRecommendationsData] = useState(null)
   const [recommendationsLoading, setRecommendationsLoading] = useState(false)
@@ -159,7 +167,7 @@ function App() {
   const [advisorMessages, setAdvisorMessages] = useState([
     {
       sender: 'advisor',
-      text: 'Hello! I am NetShield’s AI Wi-Fi Advisor. I can analyze your scanned networks, explain why specific networks were ranked, evaluate security risks, and answer questions grounded strictly in your current Wi-Fi scan data.',
+      text: 'Hello! I am NetShieldâ€™s AI Wi-Fi Advisor. I can analyze your scanned networks, explain why specific networks were ranked, evaluate security risks, and answer questions grounded strictly in your current Wi-Fi scan data.',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ])
@@ -168,7 +176,12 @@ function App() {
   const fetchJson = async (path, options = {}) => {
     const response = await fetch(`${API_BASE_URL}${path}`, options)
     if (!response.ok) {
-      throw new Error(`Request failed: ${path}`)
+      const errBody = await response.json().catch(() => null)
+      const msg = errBody?.message || errBody?.error || `Request failed: ${path} (${response.status})`
+      const err = new Error(msg)
+      err.status = response.status
+      err.data = errBody
+      throw err
     }
     return response.json()
   }
@@ -590,6 +603,20 @@ function App() {
           setMlTestResult(detail)
         } catch {}
       }
+
+      try {
+        const activeRes = await fetchJson('/ml/network/status', { signal })
+        if (activeRes?.active && activeRes.analysis_id) {
+          setActiveAnalysis({
+            analysis_id: activeRes.analysis_id,
+            bssid: activeRes.bssid,
+            ssid: activeRes.ssid,
+            channel: activeRes.channel,
+            status: activeRes.status,
+            phase: activeRes.phase,
+          })
+        }
+      } catch {}
     } catch (err) {
       if (err.name !== 'AbortError') {
         setMlTestingError('Unable to connect to ML evaluation service at http://127.0.0.1:5000.')
@@ -820,6 +847,121 @@ function App() {
     }
   }
 
+  const handleAnalyzeNetwork = async (bssid, durationSeconds = 10) => {
+    if (!bssid) return
+    setAnalysisLoading(true)
+    setAnalysisError('')
+    setAnalysisResult(null)
+    setAnalysisCleanupStatus(null)
+    setAnalysisCleanupError(null)
+    setActiveAnalysis({
+      bssid,
+      status: 'QUEUED',
+      phase: 'Initiating targeted analysis...',
+    })
+
+    try {
+      const data = await fetchJson('/ml/network/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bssid, duration_seconds: durationSeconds }),
+      })
+      if (data && data.ok) {
+        setActiveAnalysis({
+          analysis_id: data.analysis_id,
+          bssid: data.bssid,
+          ssid: data.ssid,
+          channel: data.channel,
+          status: data.status || 'QUEUED',
+          phase: data.phase || 'Queued',
+        })
+      } else {
+        setActiveAnalysis(null)
+        setAnalysisError(data?.message || 'Failed to initiate network analysis.')
+      }
+    } catch (err) {
+      setActiveAnalysis(null)
+      setAnalysisError(err.message || 'Error initiating network analysis.')
+    } finally {
+      setAnalysisLoading(false)
+    }
+  }
+
+  const handleClearAnalysisResult = () => {
+    setAnalysisResult(null)
+    setAnalysisCleanupStatus(null)
+    setAnalysisCleanupError(null)
+    setAnalysisError('')
+  }
+
+  useEffect(() => {
+    const analysisId = activeAnalysis?.analysis_id
+    if (!analysisId) return
+    let isMounted = true
+    let inFlight = false
+    let timerId = null
+
+    const poll = async () => {
+      if (!isMounted || inFlight) return
+      inFlight = true
+      let isTerminal = false
+      try {
+        const res = await fetchJson(`/ml/network/result/${analysisId}`)
+        if (!isMounted) return
+        if (res && res.ok) {
+          if (res.status === 'COMPLETED' || res.status === 'FAILED') {
+            isTerminal = true
+            setActiveAnalysis(null)
+            setAnalysisCleanupStatus(res.cleanup_status || null)
+            setAnalysisCleanupError(res.cleanup_error || null)
+
+            if (res.status === 'COMPLETED') {
+              if (res.result && typeof res.result === 'object' && !Array.isArray(res.result) && Object.keys(res.result).length > 0) {
+                setAnalysisResult(res.result)
+                setAnalysisError('')
+              } else {
+                setAnalysisResult(null)
+                setAnalysisError('Targeted analysis completed, but no usable result was returned from the server.')
+              }
+            } else if (res.status === 'FAILED') {
+              setAnalysisResult(null)
+              setAnalysisError(res.error_message || 'Targeted network analysis failed.')
+            }
+            return
+          }
+
+          setActiveAnalysis((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: res.status,
+                  phase: res.phase,
+                  cleanup_status: res.cleanup_status,
+                  cleanup_error: res.cleanup_error,
+                }
+              : null,
+          )
+        }
+      } catch {
+        // Polling retry
+      } finally {
+        inFlight = false
+        if (isMounted && !isTerminal) {
+          timerId = setTimeout(poll, 1500)
+        }
+      }
+    }
+
+    timerId = setTimeout(poll, 1500)
+
+    return () => {
+      isMounted = false
+      if (timerId) {
+        clearTimeout(timerId)
+      }
+    }
+  }, [activeAnalysis?.analysis_id])
+
   const handleSaveUiPrefs = (updater) => {
     setUiPrefs((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater
@@ -912,10 +1054,28 @@ function App() {
       const q = incidentSearch.toLowerCase().trim()
       const idMatch = String(incident?.id || '').toLowerCase().includes(q)
       const labelMatch = String(incident?.label || incident?.prediction || '').toLowerCase().includes(q)
+      const categoryMatch = String(incident?.attack_category || '').toLowerCase().includes(q)
+      const bssidMatch = String(incident?.observed_bssid || '').toLowerCase().includes(q)
+      const ssidMatch = String(incident?.observed_ssid || '').toLowerCase().includes(q)
+      const srcMatch = String(incident?.observed_source_mac || '').toLowerCase().includes(q)
+      const dstMatch = String(incident?.observed_destination_mac || '').toLowerCase().includes(q)
+      const chMatch = String(incident?.observed_channel || '').toLowerCase().includes(q)
       const sevMatch = String(incident?.severity || '').toLowerCase().includes(q)
       const statMatch = String(incident?.status || '').toLowerCase().includes(q)
       const dateMatch = String(incident?.created_at || '').toLowerCase().includes(q)
-      if (!idMatch && !labelMatch && !sevMatch && !statMatch && !dateMatch) {
+      if (
+        !idMatch &&
+        !labelMatch &&
+        !categoryMatch &&
+        !bssidMatch &&
+        !ssidMatch &&
+        !srcMatch &&
+        !dstMatch &&
+        !chMatch &&
+        !sevMatch &&
+        !statMatch &&
+        !dateMatch
+      ) {
         return false
       }
     }
@@ -1135,8 +1295,30 @@ function App() {
     const cls = net.ml_classification || net.classification || 'POOR'
     const sigDbm = net.signal_dbm ?? parseInt(String(net.signal || '-100').replace(/[^0-9-]/g, ''), 10)
     const ch = Number(net.channel || net.Channel || 0)
-    const is5g = Boolean(net.band_is_5ghz || ch > 14 || String(net.frequency || '').includes('5'))
-    const bandStr = net.band || (is5g ? '5 GHz' : '2.4 GHz')
+    const freqRaw = String(net.frequency || net.Frequency || '')
+    const freqMatch = freqRaw.match(/(\d{4})\s*MHz/i)
+    const freqMHz = freqMatch ? Number(freqMatch[1]) : 0
+    const bandRaw = String(net.band || '').toLowerCase()
+
+    const is6g =
+      bandRaw.includes('6 ghz') ||
+      bandRaw.includes('6ghz') ||
+      (freqMHz >= 5925 && freqMHz <= 7125) ||
+      (!freqMHz && ch > 196 && ch <= 233)
+
+    const is5g =
+      !is6g &&
+      (
+        bandRaw.includes('5 ghz') ||
+        bandRaw.includes('5ghz') ||
+        (freqMHz >= 4900 && freqMHz < 5925) ||
+        Boolean(net.band_is_5ghz) ||
+        (ch > 14 && ch <= 196)
+      )
+
+    const bandStr =
+      net.band ||
+      (is6g ? '6 GHz' : is5g ? '5 GHz' : '2.4 GHz')
     const enc = net.security || net.encryption || net.Encryption || 'Open'
 
     return {
@@ -1179,6 +1361,8 @@ function App() {
   const filteredRecommendations = recList.filter((net) => {
     if (recommendationFilter === 'recommended') return net.is_recommended
     if (recommendationFilter === '5ghz') return net.band === '5 GHz'
+    if (recommendationFilter === '6ghz') return net.band === '6 GHz'
+    if (recommendationFilter === '2ghz') return net.band === '2.4 GHz'
     if (recommendationFilter === 'secure') return !String(net.security || '').toLowerCase().includes('open')
     return true
   }).sort((a, b) => {
@@ -1241,33 +1425,12 @@ function App() {
         <main className="main-content">
           {activeView === 'Admin Dashboard' && (
             <AdminDashboardView
-              networks={networks}
-              wifiScanLoading={wifiScanLoading}
-              wifiScanError={wifiScanError}
-              isScannerRunning={isScannerRunning}
-              scannerProgress={scannerProgress}
-              packets={packets}
-              isCaptureRunning={isCaptureRunning}
-              captureProgress={captureProgress}
-              liveMonitorError={liveMonitorError}
-              mlLiveStatus={mlLiveStatus}
-              incidents={incidents}
-              incidentsLoading={incidentsLoading}
-              incidentsError={incidentsError}
-              totalIncidents={totalIncidents}
-              newIncidents={newIncidents}
-              highSeverityIncidents={highSeverityIncidents}
-              recommendationsData={recommendationsData}
-              bestNetwork={bestNetwork}
               setActiveView={setActiveView}
-              handleStartScan={handleStartScan}
-              handleStopScan={handleStopScan}
-              handleStartCapture={handleStartCapture}
-              handleStopCapture={handleStopCapture}
-              setSelectedIncident={setSelectedIncident}
-              handleOpenWhyDrawer={(net) => setWhyDrawerNetwork(net)}
+              apiBaseUrl={API_BASE_URL}
               monitoringInterface={monitoringInterface !== 'Not Selected' ? monitoringInterface : null}
-              setAdvisorOpen={setAdvisorOpen}
+              isScannerRunning={isScannerRunning}
+              isCaptureRunning={isCaptureRunning}
+              mlLiveStatus={mlLiveStatus}
             />
           )}
 
@@ -1345,6 +1508,14 @@ function App() {
               mlSchemaInfo={mlSchemaInfo}
               setActiveView={setActiveView}
               networks={networks}
+              onAnalyzeNetwork={handleAnalyzeNetwork}
+              activeAnalysis={activeAnalysis}
+              analysisResult={analysisResult}
+              analysisCleanupStatus={analysisCleanupStatus}
+              analysisCleanupError={analysisCleanupError}
+              analysisLoading={analysisLoading}
+              analysisError={analysisError}
+              onClearAnalysisResult={handleClearAnalysisResult}
             />
           )}
 
@@ -1504,3 +1675,5 @@ function App() {
 }
 
 export default App
+
+

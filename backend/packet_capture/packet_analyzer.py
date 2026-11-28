@@ -16,6 +16,84 @@ from scapy.layers.dot11 import Dot11, Dot11Deauth, Dot11Disas, Dot11Elt
 from scapy.layers.eap import EAPOL
 
 
+
+def extract_reliable_bssid(dot11: Dot11) -> str | None:
+    """Extract authoritative BSSID based on 802.11 To/From DS semantics.
+
+    Returns normalized upper-case MAC string, or None if BSSID is ambiguous,
+    absent, broadcast, or WDS.
+    """
+    try:
+        fcfield = int(getattr(dot11, "FCfield", 0) or 0)
+    except (TypeError, ValueError):
+        fcfield = 0
+
+    to_ds = 1 if fcfield & 0x01 else 0
+    from_ds = 1 if fcfield & 0x02 else 0
+
+    # Type 0: Management frames
+    if dot11.type == 0:
+        # Exclude all probe requests (subtype 4): probe requests do not identify an authoritative BSSID
+        if dot11.subtype == 4:
+            return None
+        # Deauthentication (12) and Disassociation (10): BSSID is strictly addr3
+        if dot11.subtype in (10, 12):
+            mac = getattr(dot11, "addr3", None)
+            if mac and str(mac).lower() != "ff:ff:ff:ff:ff:ff":
+                return str(mac).upper()
+            return None
+        # Other management frames (Beacons, Probes, Auth, Assoc): addr3 or addr2
+        mac = getattr(dot11, "addr3", None) or getattr(dot11, "addr2", None)
+        if mac and str(mac).lower() != "ff:ff:ff:ff:ff:ff":
+            return str(mac).upper()
+        return None
+
+    # Type 2: Data frames
+    if dot11.type == 2:
+        if to_ds == 0 and from_ds == 0:
+            mac = getattr(dot11, "addr3", None)  # IBSS / direct
+        elif to_ds == 1 and from_ds == 0:
+            mac = getattr(dot11, "addr1", None)  # Uplink (STA -> AP): Addr1 is Receiver / AP BSSID
+        elif to_ds == 0 and from_ds == 1:
+            mac = getattr(dot11, "addr2", None)  # Downlink (AP -> STA): Addr2 is Transmitter / AP BSSID
+        else:
+            # to_ds == 1 and from_ds == 1: WDS Bridge
+            return None
+
+        if mac and str(mac).lower() != "ff:ff:ff:ff:ff:ff":
+            return str(mac).upper()
+        return None
+
+    # Type 1: Control frames (ACK, CTS, RTS) generally do not contain BSSID
+    return None
+
+
+def is_frame_for_bssid(dot11: Dot11, target_bssid: str) -> bool:
+    """Check if an 802.11 frame reliably belongs to the target BSSID.
+
+    Strict rules:
+    - Target BSSID is normalized to uppercase.
+    - Deauth / Disassociation: addr3 must strictly match target_bssid.
+    - Data & other management: extract_reliable_bssid(dot11) must match target_bssid.
+    - Ambiguous / WDS / broadcast / probe request frames return False.
+    """
+    if not target_bssid:
+        return False
+    target_clean = str(target_bssid).strip().upper()
+
+    # Management frames: Deauth (12) / Disassociation (10)
+    if dot11.type == 0 and dot11.subtype in (10, 12):
+        addr3 = getattr(dot11, "addr3", None)
+        if not addr3:
+            return False
+        return str(addr3).strip().upper() == target_clean
+
+    extracted = extract_reliable_bssid(dot11)
+    if not extracted:
+        return False
+    return extracted == target_clean
+
+
 @dataclass(frozen=True)
 class PacketAnalysis:
     """Normalized metadata extracted from one WiFi frame."""
@@ -89,13 +167,25 @@ class PacketAnalyzer:
         if packet_type is None:
             return None
 
-        source_mac = self._normalize_mac(
-            dot11.addr2
-        )
+        fcfield = self._safe_int(getattr(dot11, "FCfield", 0)) or 0
+        to_ds = 1 if fcfield & 0x01 else 0
+        from_ds = 1 if fcfield & 0x02 else 0
 
-        destination_mac = self._normalize_mac(
-            dot11.addr1
-        )
+        if to_ds == 0 and from_ds == 0:
+            raw_source = getattr(dot11, "addr2", None)
+            raw_destination = getattr(dot11, "addr1", None)
+        elif to_ds == 1 and from_ds == 0:
+            raw_source = getattr(dot11, "addr2", None)
+            raw_destination = getattr(dot11, "addr1", None)
+        elif to_ds == 0 and from_ds == 1:
+            raw_source = getattr(dot11, "addr3", None)
+            raw_destination = getattr(dot11, "addr1", None)
+        else:  # to_ds == 1 and from_ds == 1 (WDS)
+            raw_source = getattr(dot11, "addr4", None)
+            raw_destination = getattr(dot11, "addr3", None)
+
+        source_mac = self._normalize_mac(raw_source)
+        destination_mac = self._normalize_mac(raw_destination)
 
         bssid = self._extract_bssid(dot11)
 
@@ -103,7 +193,7 @@ class PacketAnalyzer:
             dot11.type
         )
 
-        signal_strength = getattr(
+        raw_signal = getattr(
             packet,
             "dBm_AntSignal",
             None,
@@ -118,8 +208,6 @@ class PacketAnalyzer:
             fragment_number = sequence_control & 0xF
             sequence_number = (sequence_control >> 4) & 0xFFF
 
-        fcfield = self._safe_int(getattr(dot11, "FCfield", 0)) or 0
-
         return PacketAnalysis(
             timestamp=datetime.fromtimestamp(now).strftime("%H:%M:%S"),
             timestamp_epoch=now,
@@ -131,18 +219,14 @@ class PacketAnalyzer:
             frame_type=frame_type,
             frame_type_id=self._safe_int(getattr(dot11, "type", None)),
             frame_subtype_id=self._safe_int(getattr(dot11, "subtype", None)),
-            signal_strength=(
-                int(signal_strength)
-                if signal_strength is not None
-                else None
-            ),
+            signal_strength=self._safe_int(raw_signal),
             channel=self._safe_int(capture_channel),
             sequence_number=sequence_number,
             fragment_number=fragment_number,
             retry_flag=1 if fcfield & 0x08 else 0,
             protected_flag=1 if fcfield & 0x40 else 0,
-            to_ds=1 if fcfield & 0x01 else 0,
-            from_ds=1 if fcfield & 0x02 else 0,
+            to_ds=to_ds,
+            from_ds=from_ds,
             duration=self._safe_int(getattr(dot11, "ID", None)),
             frame_length=self._safe_packet_length(packet),
             reason_code=self._extract_reason_code(packet),
@@ -189,19 +273,12 @@ class PacketAnalyzer:
         self,
         dot11: Dot11,
     ) -> str:
+        bssid = extract_reliable_bssid(dot11)
+        if bssid:
+            return bssid
 
-        if dot11.type == 0:
-            if dot11.subtype == 4:
-                return "Broadcast"
-
-            return self._normalize_mac(
-                dot11.addr3 or dot11.addr2
-            )
-
-        if dot11.type == 2:
-            return self._normalize_mac(
-                dot11.addr3
-            )
+        if dot11.type == 0 and dot11.subtype == 4:
+            return "Broadcast"
 
         return "Unknown"
 
@@ -248,9 +325,11 @@ class PacketAnalyzer:
 
     @staticmethod
     def _safe_int(value: Any) -> int | None:
+        if isinstance(value, bool):
+            return None
         try:
             return int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
 
     @staticmethod
