@@ -658,27 +658,27 @@ export const AdminDashboardView = ({
       </section>
 
       {/* 2. Top Summary Cards (4 Cards) */}
-      <section className="admin-summary-cards">
+      <section className="admin-summary-cards" aria-label="Dashboard Summary">
         <div className="panel admin-card">
-          <div className="card-icon-wrap icon-blue">
-            <IconWifi />
+          <div className="admin-card-header">
+            <span className="card-label">Networks Detected</span>
+            <div className="card-icon-wrap icon-blue">
+              <IconWifi size={15} />
+            </div>
           </div>
-          <div className="card-content">
-            <div className="card-value">{detectedNetworksCount}</div>
-            <div className="card-label">Networks Detected</div>
-            <div className="card-hint">Discovered by wireless scanner</div>
-          </div>
+          <div className="card-value">{detectedNetworksCount}</div>
+          <div className="card-hint">Discovered by wireless scanner</div>
         </div>
 
         <div className="panel admin-card">
-          <div className="card-icon-wrap icon-green">
-            <IconShield />
+          <div className="admin-card-header">
+            <span className="card-label">Authorized Networks</span>
+            <div className="card-icon-wrap icon-green">
+              <IconShield size={15} />
+            </div>
           </div>
-          <div className="card-content">
-            <div className="card-value">{authorizedNetworksCount}</div>
-            <div className="card-label">Authorized Networks</div>
-            <div className="card-hint">Administrator-registered APs</div>
-          </div>
+          <div className="card-value">{authorizedNetworksCount}</div>
+          <div className="card-hint">Administrator-registered APs</div>
         </div>
 
         <div
@@ -686,28 +686,28 @@ export const AdminDashboardView = ({
           onClick={() => navigateTo('Incidents')}
           title={typeof setActiveView === 'function' ? 'Click to view security incidents' : undefined}
         >
-          <div className="card-icon-wrap icon-orange">
-            <IconAlertTriangle />
+          <div className="admin-card-header">
+            <span className="card-label">Security Alerts</span>
+            <div className="card-icon-wrap icon-orange">
+              <IconAlertTriangle size={15} />
+            </div>
           </div>
-          <div className="card-content">
-            <div className="card-value">{securityAlertsCount}</div>
-            <div className="card-label">Security Alerts</div>
-            <div className="card-hint">Recorded system security incidents</div>
-          </div>
+          <div className="card-value">{securityAlertsCount}</div>
+          <div className="card-hint">Recorded system security incidents</div>
         </div>
 
         <div className="panel admin-card">
-          <div className="card-icon-wrap icon-teal">
-            <IconCpu />
+          <div className="admin-card-header">
+            <span className="card-label">Connected Devices</span>
+            <div className="card-icon-wrap icon-teal">
+              <IconCpu size={15} />
+            </div>
           </div>
-          <div className="card-content">
-            <div className={`card-value ${!isRouterConfigured ? 'card-value-unavailable' : ''}`}>
-              {isRouterConfigured ? connectedDevicesCount : 'Unavailable — Router Integration Required'}
-            </div>
-            <div className="card-label">Connected Devices</div>
-            <div className="card-hint">
-              {isRouterConfigured ? 'Active authenticated clients' : 'Router integration required'}
-            </div>
+          <div className={`card-value ${!isRouterConfigured ? 'card-value-unavailable' : ''}`}>
+            {isRouterConfigured ? connectedDevicesCount : 'Unavailable'}
+          </div>
+          <div className="card-hint">
+            {isRouterConfigured ? 'Active authenticated clients' : 'Router integration required'}
           </div>
         </div>
       </section>
