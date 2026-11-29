@@ -1,7 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react'
-import {
-  formatDateTime,
-} from '../utils/helpers'
+import { formatDateTime } from '../utils/helpers'
 import {
   IconWifi,
   IconCpu,
@@ -12,21 +10,34 @@ import {
   IconX,
   IconAlertTriangle,
   IconInfo,
+  IconActivity,
 } from '../components/Icons'
 
 const DEFAULT_API_BASE = 'http://127.0.0.1:5000/api'
 
+const formatAuditDetails = details => {
+  if (!details) return '—'
+  if (typeof details === 'string') return details || '—'
+  if (typeof details !== 'object') return String(details)
+  const parts = Object.entries(details)
+    .filter(([, val]) => val !== null && val !== undefined && val !== '')
+    .map(([key, val]) => {
+      const label = key.replace(/_/g, ' ')
+      const rendered = typeof val === 'object' ? JSON.stringify(val) : String(val)
+      return `${label}: ${rendered}`
+    })
+  return parts.length > 0 ? parts.join(' | ') : '—'
+}
+
 export const AdminDashboardView = ({
   apiBaseUrl = DEFAULT_API_BASE,
   setActiveView = null,
-  _monitoringInterface = null,
-  _isScannerRunning = false,
-  _isCaptureRunning = false,
-  _mlLiveStatus = null,
+  monitoringInterface = null,
+  isScannerRunning = false,
+  isCaptureRunning = false,
 }) => {
   const baseUrl = apiBaseUrl || DEFAULT_API_BASE
 
-  // Safe navigation helper
   const navigateTo = useCallback(
     viewName => {
       if (typeof setActiveView === 'function') {
@@ -40,7 +51,6 @@ export const AdminDashboardView = ({
   const [authToken, setAuthToken] = useState(null)
   const [csrfToken, setCsrfToken] = useState(null)
   const [currentUser, setCurrentUser] = useState(null)
-  const [_permissions, setPermissions] = useState([])
   const [authChecking, setAuthChecking] = useState(true)
   const [loginUsername, setLoginUsername] = useState('')
   const [loginPassword, setLoginPassword] = useState('')
@@ -49,30 +59,51 @@ export const AdminDashboardView = ({
   const [notification, setNotification] = useState(null)
 
   // Operational Data States
-  const [loading, setLoading] = useState(false)
+  const [actionLoading, setActionLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [loadError, setLoadError] = useState('')
   const [overviewData, setOverviewData] = useState(null)
   const [networks, setNetworks] = useState([])
   const [devicesData, setDevicesData] = useState(null)
-  const [activityData, setActivityData] = useState(null)
+  const [auditLogs, setAuditLogs] = useState([])
 
-  // Selection & Filters
-  const [selectedNetwork, setSelectedNetwork] = useState(null)
+  // Inventory Filters & Monitoring Selection
   const [searchQuery, setSearchQuery] = useState('')
-  const [networkFilter, setNetworkFilter] = useState('all') // 'all' | 'authorized' | 'unknown'
+  const [ownershipFilter, setOwnershipFilter] = useState('all') // 'all' | 'organization' | 'authorized'
+  const [selectedTargetBssid, setSelectedTargetBssid] = useState('')
 
-  // Modals & Actions
-  const [registerModal, setRegisterModal] = useState({ open: false, bssid: '', ssid: '', isMyNetwork: true, notes: '', securityType: '' })
-  const [confirmModal, setConfirmModal] = useState({ open: false, action: null, device: null, reason: '', targetBssid: '', targetSsid: '' })
+  // Modals
+  const [networkModal, setNetworkModal] = useState({
+    open: false,
+    mode: 'register', // 'register' | 'edit'
+    bssid: '',
+    ssid: '',
+    isMyNetwork: true,
+    securityType: '',
+    channel: '',
+    vendor: '',
+    notes: '',
+    registeredBy: '',
+    registeredAt: '',
+    isMonitored: false,
+  })
+  const [confirmModal, setConfirmModal] = useState({
+    open: false,
+    action: null, // 'unregister' | 'block' | 'disconnect'
+    network: null,
+    device: null,
+    reason: '',
+    targetBssid: '',
+    targetSsid: '',
+  })
 
-  // Role Permissions
+  // Role Permissions (UI gating only; backend RBAC remains authoritative)
   const canManageAll = currentUser?.role === 'ADMINISTRATOR'
   const canManageNetworks = ['ADMINISTRATOR', 'SECURITY_ANALYST'].includes(currentUser?.role)
   const canAllowDevice = ['ADMINISTRATOR', 'SECURITY_ANALYST'].includes(currentUser?.role)
   const canBlockDevice = currentUser?.role === 'ADMINISTRATOR'
   const canDisconnectDevice = currentUser?.role === 'ADMINISTRATOR'
 
-  // Notification helper
   const showNotification = useCallback((message, type = 'info', timeoutMs = 5000) => {
     setNotification({ type, message })
     if (timeoutMs > 0) {
@@ -107,10 +138,9 @@ export const AdminDashboardView = ({
       if (res.status === 401) {
         setAuthToken(null)
         setCurrentUser(null)
-        setPermissions([])
         sessionStorage.removeItem('aegis_admin_token')
         sessionStorage.removeItem('aegis_csrf_token')
-        showNotification('Session expired or login required.', 'error')
+        showNotification('Session expired or authentication required.', 'error')
         throw new Error('Authentication required')
       }
 
@@ -144,14 +174,13 @@ export const AdminDashboardView = ({
             setAuthToken(savedToken)
             setCsrfToken(savedCsrf || data.csrf_token)
             setCurrentUser(data.user)
-            setPermissions(data.permissions || [])
           }
         } else {
           sessionStorage.removeItem('aegis_admin_token')
           sessionStorage.removeItem('aegis_csrf_token')
         }
       } catch {
-        // Network or server offline
+        // Server offline
       } finally {
         setAuthChecking(false)
       }
@@ -190,13 +219,12 @@ export const AdminDashboardView = ({
       setAuthToken(data.token)
       setCsrfToken(data.csrf_token)
       setCurrentUser(data.user)
-      setPermissions(data.permissions || [])
       sessionStorage.setItem('aegis_admin_token', data.token)
       if (data.csrf_token) {
         sessionStorage.setItem('aegis_csrf_token', data.csrf_token)
       }
       setLoginPassword('')
-      showNotification(`Welcome back, ${data.user.full_name || data.user.username}!`, 'success')
+      showNotification(`Signed in as ${data.user.full_name || data.user.username}.`, 'success')
     } catch (err) {
       setLoginError(err.message || 'Login failed.')
     } finally {
@@ -207,189 +235,259 @@ export const AdminDashboardView = ({
   // Handle Logout
   const handleLogout = async () => {
     try {
-      await adminFetch('/auth/logout', { method: 'POST' }).catch(() => { })
+      await adminFetch('/auth/logout', { method: 'POST' }).catch(() => {})
     } finally {
       setAuthToken(null)
       setCurrentUser(null)
-      setPermissions([])
       sessionStorage.removeItem('aegis_admin_token')
       sessionStorage.removeItem('aegis_csrf_token')
-      showNotification('Logged out successfully.', 'info')
+      showNotification('Signed out of administration session.', 'info')
     }
   }
 
-  // Load Overview Data
-  const loadOverview = useCallback(async () => {
-    try {
-      const data = await adminFetch('/wifi/overview')
-      if (data.ok) {
-        setOverviewData(data)
-      }
-    } catch (err) {
-      console.warn('Overview load error:', err.message)
-    }
-  }, [adminFetch])
-
-  // Load Networks List
-  const loadNetworks = useCallback(async () => {
-    try {
-      const data = await adminFetch('/wifi/networks')
-      if (data.ok) {
-        setNetworks(data.networks || [])
-      }
-    } catch (err) {
-      console.warn('Networks load error:', err.message)
-    }
-  }, [adminFetch])
-
-  // Load Connected Devices
-  const loadDevices = useCallback(async () => {
-    try {
-      const data = await adminFetch('/wifi/devices')
-      if (data.ok) {
-        setDevicesData(data)
-      }
-    } catch (err) {
-      console.warn('Devices load error:', err.message)
-    }
-  }, [adminFetch])
-
-  // Load Activity Log
-  const loadActivity = useCallback(async () => {
-    try {
-      const data = await adminFetch('/wifi/activity-log')
-      if (data.ok) {
-        setActivityData(data)
-      }
-    } catch (err) {
-      console.warn('Activity log load error:', err.message)
-    }
-  }, [adminFetch])
-
-  // Refresh All Data
+  // Load All Administrative Data
   const refreshData = useCallback(async () => {
     if (!currentUser) return
     setRefreshing(true)
+    setLoadError('')
     try {
-      await Promise.all([
-        loadOverview(),
-        loadNetworks(),
-        loadDevices(),
-        loadActivity(),
+      const results = await Promise.allSettled([
+        adminFetch('/wifi/overview'),
+        adminFetch('/wifi/networks'),
+        adminFetch('/wifi/devices'),
+        adminFetch('/audit-logs?limit=25'),
       ])
+
+      const errors = []
+
+      if (results[0].status === 'fulfilled' && results[0].value?.ok) {
+        setOverviewData(results[0].value)
+      } else if (results[0].status === 'rejected') {
+        errors.push(`Overview: ${results[0].reason?.message || 'Request failed'}`)
+      }
+
+      if (results[1].status === 'fulfilled' && results[1].value?.ok) {
+        setNetworks(results[1].value.networks || [])
+      } else if (results[1].status === 'rejected') {
+        errors.push(`Inventory: ${results[1].reason?.message || 'Request failed'}`)
+      }
+
+      if (results[2].status === 'fulfilled' && results[2].value?.ok) {
+        setDevicesData(results[2].value)
+      } else if (results[2].status === 'rejected') {
+        errors.push(`Infrastructure: ${results[2].reason?.message || 'Request failed'}`)
+      }
+
+      if (results[3].status === 'fulfilled' && results[3].value?.ok) {
+        setAuditLogs(results[3].value.audit_logs || [])
+      } else if (results[3].status === 'rejected') {
+        errors.push(`Audit Log: ${results[3].reason?.message || 'Request failed'}`)
+      }
+
+      if (errors.length > 0) {
+        setLoadError(errors.join(' | '))
+      }
     } finally {
       setRefreshing(false)
     }
-  }, [currentUser, loadOverview, loadNetworks, loadDevices, loadActivity])
+  }, [currentUser, adminFetch])
 
-  // Initial load when logged in
   useEffect(() => {
     if (currentUser) {
       refreshData()
     }
   }, [currentUser, refreshData])
 
-  // Keep selected network in sync or default to first/monitored network
-  useEffect(() => {
-    if (!selectedNetwork && networks.length > 0) {
-      const monitored = networks.find(n => n.is_monitored)
-      setSelectedNetwork(monitored || networks[0])
-    }
-  }, [networks, selectedNetwork])
+  // Derived Administrative Inventories (Strictly separated)
+  const managedNetworks = useMemo(
+    () => networks.filter(net => net.is_authorized || net.status !== 'UNKNOWN'),
+    [networks]
+  )
 
-  // Network registration handler
-  const handleRegisterNetwork = async e => {
+  const unregisteredScannedNetworks = useMemo(
+    () => networks.filter(net => net.is_in_scan && !net.is_authorized && net.status === 'UNKNOWN'),
+    [networks]
+  )
+
+  const filteredManagedNetworks = useMemo(() => {
+    return managedNetworks.filter(net => {
+      if (ownershipFilter === 'organization' && !net.is_my_network) return false
+      if (ownershipFilter === 'authorized' && net.is_my_network) return false
+
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim()
+        const matchSsid = (net.ssid || '').toLowerCase().includes(q)
+        const matchBssid = (net.bssid || '').toLowerCase().includes(q)
+        const matchVendor = (net.vendor || '').toLowerCase().includes(q)
+        const matchNotes = (net.notes || '').toLowerCase().includes(q)
+        return matchSsid || matchBssid || matchVendor || matchNotes
+      }
+      return true
+    })
+  }, [managedNetworks, ownershipFilter, searchQuery])
+
+  const monitoredNetwork = useMemo(
+    () =>
+      managedNetworks.find(net => net.is_monitored) ||
+      overviewData?.monitored_network ||
+      null,
+    [managedNetworks, overviewData]
+  )
+
+  const effectiveTargetBssid = useMemo(() => {
+    if (selectedTargetBssid && managedNetworks.some(n => n.bssid === selectedTargetBssid)) {
+      return selectedTargetBssid
+    }
+    return monitoredNetwork?.bssid || managedNetworks[0]?.bssid || ''
+  }, [selectedTargetBssid, managedNetworks, monitoredNetwork])
+
+  // Derived Summary & Telemetry States
+  const managedCount = managedNetworks.length
+  const organizationCount = useMemo(
+    () => managedNetworks.filter(n => n.is_my_network || n.status === 'MY_NETWORK').length,
+    [managedNetworks]
+  )
+  const routerStatus = overviewData?.router_status || {}
+  const isRouterConfigured = Boolean(routerStatus.configured)
+  const captureActive = Boolean(isCaptureRunning || overviewData?.capture_status?.running)
+  const scannerActive = Boolean(isScannerRunning || overviewData?.scanner_status?.running)
+  const scannerHasData = networks.some(n => n.is_in_scan)
+
+  // Open Register / Edit Network Modal
+  const openRegisterModal = (prefill = null) => {
+    setNetworkModal({
+      open: true,
+      mode: 'register',
+      bssid: prefill?.bssid || '',
+      ssid: prefill?.ssid || '',
+      isMyNetwork: true,
+      securityType: prefill?.security || '',
+      channel: prefill?.channel ? String(prefill.channel) : '',
+      vendor: prefill?.vendor && prefill.vendor !== 'Unknown Vendor' ? prefill.vendor : '',
+      notes: prefill?.channel ? `Discovered on Channel ${prefill.channel}` : '',
+      registeredBy: '',
+      registeredAt: '',
+      isMonitored: false,
+    })
+  }
+
+  const openEditModal = net => {
+    setNetworkModal({
+      open: true,
+      mode: 'edit',
+      bssid: net.bssid || '',
+      ssid: net.ssid || '',
+      isMyNetwork: Boolean(net.is_my_network || net.status === 'MY_NETWORK'),
+      securityType: net.security || net.security_type || '',
+      channel: net.channel ? String(net.channel) : '',
+      vendor: net.vendor || '',
+      notes: net.notes || '',
+      registeredBy: net.registered_by || 'administrator',
+      registeredAt: net.registered_at || '',
+      isMonitored: Boolean(net.is_monitored),
+    })
+  }
+
+  // Save (Register or Update) Managed Network
+  const handleSaveNetwork = async e => {
     e?.preventDefault()
-    if (!registerModal.bssid || !registerModal.ssid) {
-      showNotification('BSSID and Network Name are required.', 'error')
+    if (!canManageNetworks) {
+      showNotification('Security Analyst or Administrator privilege required.', 'error')
+      return
+    }
+    if (!networkModal.bssid.trim() || !networkModal.ssid.trim()) {
+      showNotification('BSSID and Network Name (SSID) are required.', 'error')
       return
     }
 
     try {
-      setLoading(true)
+      setActionLoading(true)
       const data = await adminFetch('/wifi/networks/register', {
         method: 'POST',
         body: JSON.stringify({
-          bssid: registerModal.bssid.trim(),
-          ssid: registerModal.ssid.trim(),
-          is_my_network: registerModal.isMyNetwork,
-          security_type: registerModal.securityType,
-          notes: registerModal.notes,
+          bssid: networkModal.bssid.trim(),
+          ssid: networkModal.ssid.trim(),
+          is_my_network: networkModal.isMyNetwork,
+          security_type: networkModal.securityType.trim(),
+          channel: networkModal.channel.trim(),
+          vendor: networkModal.vendor.trim(),
+          notes: networkModal.notes.trim(),
         }),
       })
 
       if (data.ok) {
-        showNotification(data.message || 'Network registered successfully.', 'success')
-        setRegisterModal({ open: false, bssid: '', ssid: '', isMyNetwork: true, notes: '', securityType: '' })
-        await loadNetworks()
-        await loadOverview()
+        showNotification(
+          data.message ||
+            (networkModal.mode === 'edit'
+              ? 'Managed network details updated.'
+              : 'Network registered in administrative inventory.'),
+          'success'
+        )
+        setNetworkModal(prev => ({ ...prev, open: false }))
+        await refreshData()
       }
     } catch (err) {
       showNotification(err.message, 'error')
     } finally {
-      setLoading(false)
+      setActionLoading(false)
     }
   }
 
-  // Network unregister handler
-  const handleUnregisterNetwork = async bssid => {
-    if (!canManageAll) {
-      showNotification('Administrator privilege required to unregister networks.', 'error')
+  // Set Monitoring Target
+  const handleSetMonitored = async bssid => {
+    if (!canManageNetworks) {
+      showNotification('Security Analyst or Administrator privilege required.', 'error')
       return
     }
-
+    if (!bssid) return
     try {
-      setLoading(true)
-      const data = await adminFetch('/wifi/networks/unregister', {
-        method: 'POST',
-        body: JSON.stringify({ bssid }),
-      })
-
-      if (data.ok) {
-        showNotification(data.message || 'Network unregistered.', 'info')
-        if (selectedNetwork?.bssid?.toUpperCase() === bssid.toUpperCase()) {
-          setSelectedNetwork(null)
-        }
-        await loadNetworks()
-        await loadOverview()
-      }
-    } catch (err) {
-      showNotification(err.message, 'error')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // Set primary monitored network
-  const handleSetMonitored = async bssid => {
-    try {
-      setLoading(true)
+      setActionLoading(true)
       const data = await adminFetch('/wifi/networks/set-monitored', {
         method: 'POST',
         body: JSON.stringify({ bssid }),
       })
-
       if (data.ok) {
-        showNotification(data.message || 'Monitored network updated.', 'success')
-        await loadNetworks()
-        await loadOverview()
+        showNotification(data.message || 'Monitoring target updated.', 'success')
+        await refreshData()
       }
     } catch (err) {
       showNotification(err.message, 'error')
     } finally {
-      setLoading(false)
+      setActionLoading(false)
     }
   }
 
-  // Allow device handler
+  // Disable Monitoring Target
+  const handleDisableMonitoring = async () => {
+    if (!canManageNetworks) {
+      showNotification('Security Analyst or Administrator privilege required.', 'error')
+      return
+    }
+    try {
+      setActionLoading(true)
+      const data = await adminFetch('/wifi/networks/clear-monitored', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      if (data.ok) {
+        showNotification(data.message || 'Monitoring target disabled.', 'info')
+        await refreshData()
+      }
+    } catch (err) {
+      showNotification(err.message, 'error')
+    } finally {
+      setActionLoading(false)
+    }
+  }
+
+  // Allow Device (Router-Integrated Access Control)
   const handleAllowDevice = async (mac, deviceName = '', targetBssid = '') => {
     if (!canAllowDevice) {
       showNotification('Security Analyst or Administrator privilege required.', 'error')
       return
     }
-
     try {
-      setLoading(true)
+      setActionLoading(true)
       const data = await adminFetch('/wifi/devices/allow', {
         method: 'POST',
         body: JSON.stringify({
@@ -398,125 +496,70 @@ export const AdminDashboardView = ({
           target_bssid: targetBssid,
         }),
       })
-
       if (data.ok) {
         showNotification(data.message || `Device ${mac} marked as Authorized.`, 'success')
-        await loadDevices()
-        await loadActivity()
-        await loadOverview()
+        await refreshData()
       }
     } catch (err) {
       showNotification(err.message, 'error')
     } finally {
-      setLoading(false)
+      setActionLoading(false)
     }
   }
 
-  // Execute Block Device with confirmation
-  const handleConfirmBlock = async () => {
-    const { device, reason, targetBssid } = confirmModal
-    if (!device) return
+  // Confirmation Modal Action Executor (Unregister / Block / Disconnect)
+  const handleExecuteConfirm = async () => {
+    const { action, network, device, reason, targetBssid } = confirmModal
 
     try {
-      setLoading(true)
-      const data = await adminFetch('/wifi/devices/block', {
-        method: 'POST',
-        body: JSON.stringify({
-          mac_address: device.mac_address,
-          reason: reason || 'Administrator blocked device',
-          target_bssid: targetBssid || device.network_bssid,
-          confirmed: true,
-        }),
-      })
-
-      if (data.ok) {
-        showNotification(data.message || `Device ${device.mac_address} blocked.`, 'success')
-      } else {
-        showNotification(data.message || 'Block action failed.', 'error')
+      setActionLoading(true)
+      if (action === 'unregister' && network) {
+        const data = await adminFetch('/wifi/networks/unregister', {
+          method: 'POST',
+          body: JSON.stringify({ bssid: network.bssid }),
+        })
+        if (data.ok) {
+          showNotification(data.message || `Network ${network.bssid} unregistered.`, 'info')
+        }
+      } else if (action === 'block' && device) {
+        const data = await adminFetch('/wifi/devices/block', {
+          method: 'POST',
+          body: JSON.stringify({
+            mac_address: device.mac_address,
+            reason: reason || 'Administrator blocked device',
+            target_bssid: targetBssid || device.network_bssid,
+            confirmed: true,
+          }),
+        })
+        showNotification(data.message || `Device ${device.mac_address} blocked.`, data.ok ? 'success' : 'error')
+      } else if (action === 'disconnect' && device) {
+        const data = await adminFetch('/wifi/devices/disconnect', {
+          method: 'POST',
+          body: JSON.stringify({
+            mac_address: device.mac_address,
+            target_bssid: targetBssid || device.network_bssid,
+            confirmed: true,
+          }),
+        })
+        showNotification(data.message || `Device ${device.mac_address} disconnected.`, data.ok ? 'success' : 'error')
       }
-      setConfirmModal({ open: false, action: null, device: null, reason: '', targetBssid: '', targetSsid: '' })
-      await loadDevices()
-      await loadActivity()
-      await loadOverview()
+
+      setConfirmModal({
+        open: false,
+        action: null,
+        network: null,
+        device: null,
+        reason: '',
+        targetBssid: '',
+        targetSsid: '',
+      })
+      await refreshData()
     } catch (err) {
       showNotification(err.message, 'error')
     } finally {
-      setLoading(false)
+      setActionLoading(false)
     }
   }
-
-  // Execute Disconnect Device with confirmation
-  const handleConfirmDisconnect = async () => {
-    const { device, targetBssid } = confirmModal
-    if (!device) return
-
-    try {
-      setLoading(true)
-      const data = await adminFetch('/wifi/devices/disconnect', {
-        method: 'POST',
-        body: JSON.stringify({
-          mac_address: device.mac_address,
-          target_bssid: targetBssid || device.network_bssid,
-          confirmed: true,
-        }),
-      })
-
-      if (data.ok) {
-        showNotification(data.message || `Device ${device.mac_address} disconnected.`, 'success')
-      } else {
-        showNotification(data.message || 'Disconnection failed.', 'error')
-      }
-      setConfirmModal({ open: false, action: null, device: null, reason: '', targetBssid: '', targetSsid: '' })
-      await loadDevices()
-      await loadActivity()
-      await loadOverview()
-    } catch (err) {
-      showNotification(err.message, 'error')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // Select network and scroll smoothly to the details section
-  const handleSelectNetwork = net => {
-    setSelectedNetwork(net)
-    const el = document.getElementById('network-details-section')
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }
-  }
-
-  // Filtered Networks
-  const filteredNetworks = useMemo(() => {
-    return networks.filter(net => {
-      // Filter by status
-      if (networkFilter === 'authorized' && net.status === 'UNKNOWN') return false
-      if (networkFilter === 'unknown' && net.status !== 'UNKNOWN') return false
-
-      // Search query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim()
-        const matchesSsid = (net.ssid || '').toLowerCase().includes(q)
-        const matchesBssid = (net.bssid || '').toLowerCase().includes(q)
-        const matchesVendor = (net.vendor || '').toLowerCase().includes(q)
-        return matchesSsid || matchesBssid || matchesVendor
-      }
-
-      return true
-    })
-  }, [networks, networkFilter, searchQuery])
-
-  // Activity events (from activityData or overviewData)
-  const activityEvents = useMemo(() => {
-    return activityData?.events || overviewData?.recent_activity || []
-  }, [activityData, overviewData])
-
-  // Count metrics for summary cards
-  const detectedNetworksCount = overviewData?.summary?.available_networks ?? networks.length
-  const authorizedNetworksCount = overviewData?.summary?.authorized_networks ?? (overviewData?.summary?.my_networks ?? 0)
-  const securityAlertsCount = overviewData?.summary?.security_alerts ?? 0
-  const isRouterConfigured = Boolean(overviewData?.router_status?.configured)
-  const connectedDevicesCount = isRouterConfigured ? (overviewData?.summary?.connected_devices ?? 0) : null
 
   // --------------------------------------------------------------------------
   // AUTHENTICATION CHECKING SCREEN
@@ -531,7 +574,7 @@ export const AdminDashboardView = ({
   }
 
   // --------------------------------------------------------------------------
-  // SECURITY GATEWAY LOGIN SCREEN (Unauthenticated)
+  // AUTHENTICATION GATEWAY (Unauthenticated)
   // --------------------------------------------------------------------------
   if (!currentUser) {
     return (
@@ -542,7 +585,7 @@ export const AdminDashboardView = ({
               <IconShield />
             </div>
             <h2>AegisWLAN Administration</h2>
-            <p>Wi-Fi Network Administration & Device Access Control</p>
+            <p>Administrative Asset Control &amp; Governance Console</p>
           </div>
 
           {loginError && (
@@ -584,7 +627,7 @@ export const AdminDashboardView = ({
                   <span className="btn-spinner" /> Authenticating...
                 </>
               ) : (
-                'Sign In to Dashboard'
+                'Sign In to Console'
               )}
             </button>
           </form>
@@ -601,7 +644,7 @@ export const AdminDashboardView = ({
   }
 
   // --------------------------------------------------------------------------
-  // SINGLE CONTINUOUS INTEGRATED WI-FI ADMIN DASHBOARD VIEW
+  // ADMINISTRATIVE CONTROL PANEL
   // --------------------------------------------------------------------------
   return (
     <div className="admin-dashboard-page" aria-label="Admin Dashboard">
@@ -614,19 +657,19 @@ export const AdminDashboardView = ({
             {notification.type === 'info' && <IconInfo />}
           </div>
           <span className="toast-msg">{notification.message}</span>
-          <button className="toast-close" onClick={() => setNotification(null)}>
+          <button className="toast-close" onClick={() => setNotification(null)} type="button">
             <IconX />
           </button>
         </div>
       )}
 
-      {/* 1. Header Panel */}
+      {/* Header Panel */}
       <section className="panel admin-header-panel">
         <div className="admin-header-row">
           <div className="admin-header-titles">
-            <h2 className="page-title">Wi-Fi Network Administration</h2>
+            <h2 className="page-title">Administrative Control Panel</h2>
             <p className="page-subtitle">
-              Network monitoring, authorized network management, and infrastructure-side device access control
+              Managed wireless inventory, monitoring target configuration, infrastructure status, and audit trail
             </p>
           </div>
 
@@ -637,6 +680,7 @@ export const AdminDashboardView = ({
                 {currentUser.role.replace('_', ' ')}
               </span>
               <button
+                type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={handleLogout}
                 title="Sign out of administration session"
@@ -644,10 +688,11 @@ export const AdminDashboardView = ({
                 Log Out
               </button>
               <button
+                type="button"
                 className="btn btn-primary btn-sm admin-refresh-btn"
                 onClick={refreshData}
                 disabled={refreshing}
-                title="Refresh dashboard data"
+                title="Refresh administrative state"
               >
                 <IconRefresh />
                 <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
@@ -657,159 +702,179 @@ export const AdminDashboardView = ({
         </div>
       </section>
 
-      {/* 2. Top Summary Cards (4 Cards) */}
-      <section className="admin-summary-cards" aria-label="Dashboard Summary">
+      {/* API Error Banner (No fabricated fallback data) */}
+      {loadError && (
+        <div className="admin-info-banner banner-warning" role="alert">
+          <div className="banner-icon">
+            <IconAlertTriangle />
+          </div>
+          <div className="banner-content">
+            <h4>Unable to retrieve complete administrative state</h4>
+            <p>{loadError}</p>
+          </div>
+        </div>
+      )}
+
+      {/* A. Administrative Overview (4 Compact KPI Cards) */}
+      <section className="admin-summary-cards" aria-label="Administrative Overview">
         <div className="panel admin-card">
           <div className="admin-card-header">
-            <span className="card-label">Networks Detected</span>
+            <span className="card-label">Managed Networks</span>
             <div className="card-icon-wrap icon-blue">
               <IconWifi size={15} />
             </div>
           </div>
-          <div className="card-value">{detectedNetworksCount}</div>
-          <div className="card-hint">Discovered by wireless scanner</div>
+          <div className="card-value">{managedCount}</div>
+          <div className="card-hint">Registered APs in admin inventory</div>
         </div>
 
         <div className="panel admin-card">
           <div className="admin-card-header">
-            <span className="card-label">Authorized Networks</span>
+            <span className="card-label">Organization Networks</span>
             <div className="card-icon-wrap icon-green">
               <IconShield size={15} />
             </div>
           </div>
-          <div className="card-value">{authorizedNetworksCount}</div>
-          <div className="card-hint">Administrator-registered APs</div>
-        </div>
-
-        <div
-          className={`panel admin-card ${typeof setActiveView === 'function' ? 'admin-card-clickable' : ''}`}
-          onClick={() => navigateTo('Incidents')}
-          title={typeof setActiveView === 'function' ? 'Click to view security incidents' : undefined}
-        >
-          <div className="admin-card-header">
-            <span className="card-label">Security Alerts</span>
-            <div className="card-icon-wrap icon-orange">
-              <IconAlertTriangle size={15} />
-            </div>
-          </div>
-          <div className="card-value">{securityAlertsCount}</div>
-          <div className="card-hint">Recorded system security incidents</div>
+          <div className="card-value">{organizationCount}</div>
+          <div className="card-hint">Designated organization-owned APs</div>
         </div>
 
         <div className="panel admin-card">
           <div className="admin-card-header">
-            <span className="card-label">Connected Devices</span>
+            <span className="card-label">Monitoring Configuration</span>
             <div className="card-icon-wrap icon-teal">
+              <IconActivity size={15} />
+            </div>
+          </div>
+          <div className={`card-value ${!monitoredNetwork ? 'card-value-muted' : ''}`}>
+            {monitoredNetwork ? 'Target Assigned' : 'Unassigned'}
+          </div>
+          <div className="card-hint">
+            {monitoredNetwork
+              ? `${monitoredNetwork.ssid} • ${captureActive ? 'Capture Running' : 'Capture Idle'}`
+              : `No target • ${captureActive ? 'Capture Running' : 'Capture Idle'}`}
+          </div>
+        </div>
+
+        <div className="panel admin-card">
+          <div className="admin-card-header">
+            <span className="card-label">Infrastructure Status</span>
+            <div className="card-icon-wrap icon-orange">
               <IconCpu size={15} />
             </div>
           </div>
           <div className={`card-value ${!isRouterConfigured ? 'card-value-unavailable' : ''}`}>
-            {isRouterConfigured ? connectedDevicesCount : 'Unavailable'}
+            {isRouterConfigured ? (routerStatus.status || 'Configured') : 'Not Configured'}
           </div>
           <div className="card-hint">
-            {isRouterConfigured ? 'Active authenticated clients' : 'Router integration required'}
+            {isRouterConfigured
+              ? `${routerStatus.router_type || 'Router'} (${routerStatus.host || 'Connected'})`
+              : 'Router integration not connected'}
           </div>
         </div>
       </section>
 
-      {/* 3. Detected Wi-Fi Networks Section */}
-      <section className="panel admin-section">
+      {/* B. Managed Network Inventory (Main Section) */}
+      <section className="panel admin-section" aria-label="Managed Network Inventory">
         <div className="admin-section-header">
           <div className="section-title-wrap">
-            <h3 className="section-title">Detected Wi-Fi Networks</h3>
+            <h3 className="section-title">Managed Network Inventory</h3>
             <p className="section-subtitle">
-              Networks discovered by wireless scanner cross-referenced with authorized inventory
+              Authoritative inventory of administrator-registered wireless access points
             </p>
           </div>
 
           <div className="section-actions-wrap">
-            {/* Search Box */}
             <div className="admin-search-box">
               <IconSearch />
               <input
                 type="text"
-                placeholder="Search SSID, BSSID, vendor..."
+                placeholder="Search SSID, BSSID, notes..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
+                aria-label="Search managed network inventory"
               />
               {searchQuery && (
-                <button className="search-clear-btn" onClick={() => setSearchQuery('')}>
+                <button
+                  type="button"
+                  className="search-clear-btn"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                >
                   <IconX />
                 </button>
               )}
             </div>
 
-            {/* Filter Tabs */}
             <div className="filter-chips">
               <button
-                className={`filter-chip ${networkFilter === 'all' ? 'active' : ''}`}
-                onClick={() => setNetworkFilter('all')}
+                type="button"
+                className={`filter-chip ${ownershipFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setOwnershipFilter('all')}
               >
-                All ({networks.length})
+                All ({managedNetworks.length})
               </button>
               <button
-                className={`filter-chip ${networkFilter === 'authorized' ? 'active' : ''}`}
-                onClick={() => setNetworkFilter('authorized')}
+                type="button"
+                className={`filter-chip ${ownershipFilter === 'organization' ? 'active' : ''}`}
+                onClick={() => setOwnershipFilter('organization')}
               >
-                Authorized ({networks.filter(n => n.status !== 'UNKNOWN').length})
+                Organization ({organizationCount})
               </button>
               <button
-                className={`filter-chip ${networkFilter === 'unknown' ? 'active' : ''}`}
-                onClick={() => setNetworkFilter('unknown')}
+                type="button"
+                className={`filter-chip ${ownershipFilter === 'authorized' ? 'active' : ''}`}
+                onClick={() => setOwnershipFilter('authorized')}
               >
-                Unknown ({networks.filter(n => n.status === 'UNKNOWN').length})
+                Authorized ({managedCount - organizationCount})
               </button>
             </div>
 
-            {/* Register Network Button */}
             {canManageNetworks && (
               <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => setRegisterModal({ open: true, bssid: '', ssid: '', isMyNetwork: true, notes: '', securityType: '' })}
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => openRegisterModal()}
+                disabled={actionLoading}
               >
                 + Register Network
-              </button>
-            )}
-
-            {/* Open WiFi Scan Page */}
-            {typeof setActiveView === 'function' && (
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => navigateTo('WiFi Scan')}
-                title="Open WiFi Scan page"
-              >
-                Open WiFi Scan Page
               </button>
             )}
           </div>
         </div>
 
-        {/* Networks Table or Empty State */}
-        {networks.length === 0 ? (
+        {managedNetworks.length === 0 ? (
           <div className="admin-empty-state">
             <div className="empty-icon">
-              <IconWifi />
+              <IconShield />
             </div>
-            <h4>No Wi-Fi scan data currently available</h4>
+            <h4>No networks have been registered</h4>
             <p>
-              The wireless scanner has not run or no access points were detected in the local airspace.
+              The administrative asset inventory is empty. Register organization-owned or authorized access points to track ownership and configure monitoring targets.
             </p>
-            <div className="empty-actions">
-              <button className="btn btn-primary btn-sm" onClick={refreshData} disabled={refreshing}>
-                <IconRefresh />
-                <span>{refreshing ? 'Refreshing...' : 'Refresh Scanner'}</span>
-              </button>
-              {typeof setActiveView === 'function' && (
-                <button className="btn btn-secondary btn-sm" onClick={() => navigateTo('WiFi Scan')}>
-                  Open WiFi Scan Page
+            {canManageNetworks && (
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => openRegisterModal()}
+                >
+                  + Register Network
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
-        ) : filteredNetworks.length === 0 ? (
+        ) : filteredManagedNetworks.length === 0 ? (
           <div className="admin-empty-state">
-            <p>No networks match the current filter or search criteria.</p>
-            <button className="btn btn-secondary btn-sm" onClick={() => { setNetworkFilter('all'); setSearchQuery('') }}>
+            <p>No managed networks match the active search or ownership filter.</p>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setOwnershipFilter('all')
+                setSearchQuery('')
+              }}
+            >
               Clear Filter
             </button>
           </div>
@@ -818,104 +883,105 @@ export const AdminDashboardView = ({
             <table className="admin-table">
               <thead>
                 <tr>
-                  <th>SSID</th>
+                  <th>Network Name / SSID</th>
                   <th>BSSID</th>
-                  <th>Signal Strength</th>
-                  <th>Security</th>
-                  <th>Authorization Status</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
+                  <th>Network Ownership</th>
+                  <th>Security Type</th>
+                  <th>Monitoring Configuration</th>
+                  <th>Registration Date</th>
+                  <th style={{ textAlign: 'right' }}>Administrative Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredNetworks.map(net => {
-                  const isSelected = selectedNetwork?.bssid?.toUpperCase() === net.bssid?.toUpperCase()
-                  const isAuthorized = net.status !== 'UNKNOWN'
-                  const isMyNet = net.is_my_network || net.status === 'MY_NETWORK'
+                {filteredManagedNetworks.map(net => {
+                  const isOrg = Boolean(net.is_my_network || net.status === 'MY_NETWORK')
+                  const isMonitored = Boolean(net.is_monitored)
 
                   return (
-                    <tr
-                      key={net.bssid}
-                      className={isSelected ? 'row-selected' : ''}
-                      onClick={() => setSelectedNetwork(net)}
-                    >
-                      <td className="cell-ssid">
+                    <tr key={net.bssid} className={isMonitored ? 'row-selected' : ''}>
+                      <td>
                         <div className="ssid-wrap">
-                          <span className="ssid-name">{net.ssid || 'Hidden Network'}</span>
-                          {net.is_monitored && (
-                            <span className="badge badge-primary badge-xs">Monitored AP</span>
+                          <span className="ssid-name">{net.ssid || 'Unnamed Network'}</span>
+                          {!net.is_in_scan && (
+                            <span className="vendor-pill" title="Not observed in latest RF scan">
+                              Out of Range
+                            </span>
                           )}
                         </div>
                       </td>
-                      <td className="cell-bssid">
+                      <td>
                         <div className="bssid-wrap">
                           <span className="mono-text">{net.bssid}</span>
-                          {net.vendor && net.vendor !== 'Unknown' && (
-                            <span className="vendor-pill">{net.vendor}</span>
-                          )}
                         </div>
                       </td>
-                      <td className="cell-signal">
-                        <div className="signal-indicator">
-                          <span className="signal-dbm">{net.signal ? `${net.signal} dBm` : 'N/A'}</span>
-                        </div>
+                      <td>
+                        <span className={`badge ${isOrg ? 'badge-success' : 'badge-info'}`}>
+                          {isOrg ? 'Organization-Owned' : 'Authorized'}
+                        </span>
                       </td>
-                      <td className="cell-security">
-                        <span className="security-tag">{net.security || 'Unknown'}</span>
+                      <td>
+                        <span className="security-tag">{net.security || net.security_type || 'Unspecified'}</span>
                       </td>
-                      <td className="cell-status">
-                        {isMyNet ? (
-                          <span className="badge badge-success">My Network</span>
-                        ) : isAuthorized ? (
-                          <span className="badge badge-info">Authorized</span>
+                      <td>
+                        {isMonitored ? (
+                          <span className="badge badge-primary">Monitoring Target</span>
                         ) : (
-                          <span className="badge badge-warning">Unknown / Rogue</span>
+                          <span className="admin-muted-text">Not Targeted</span>
                         )}
                       </td>
-                      <td className="cell-actions" style={{ textAlign: 'right' }}>
+                      <td className="mono-text">
+                        {net.registered_at ? formatDateTime(net.registered_at) : 'N/A'}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
                         <div className="action-buttons-inline">
                           <button
-                            className={`btn btn-xs ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
-                            onClick={e => {
-                              e.stopPropagation()
-                              handleSelectNetwork(net)
-                            }}
-                            title="View detailed parameters and security observations"
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            onClick={() => openEditModal(net)}
                           >
-                            View Details
+                            {canManageNetworks ? 'View / Edit' : 'View'}
                           </button>
 
-                          {!isAuthorized && canManageNetworks && (
+                          {canManageNetworks && !isMonitored && (
                             <button
+                              type="button"
                               className="btn btn-secondary btn-xs"
-                              onClick={e => {
-                                e.stopPropagation()
-                                setRegisterModal({
-                                  open: true,
-                                  bssid: net.bssid,
-                                  ssid: net.ssid || '',
-                                  isMyNetwork: true,
-                                  notes: `Discovered on Channel ${net.channel || ''}`,
-                                  securityType: net.security || '',
-                                })
-                              }}
-                              title="Authorize this network"
+                              onClick={() => handleSetMonitored(net.bssid)}
+                              disabled={actionLoading}
                             >
-                              Authorize
+                              Set Target
                             </button>
                           )}
 
-                          {isAuthorized && canManageAll && (
+                          {canManageNetworks && isMonitored && (
                             <button
-                              className="btn btn-danger-outline btn-xs"
-                              onClick={e => {
-                                e.stopPropagation()
-                                if (window.confirm(`Unregister network "${net.ssid}" (${net.bssid})?`)) {
-                                  handleUnregisterNetwork(net.bssid)
-                                }
-                              }}
-                              title="Remove authorization"
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={handleDisableMonitoring}
+                              disabled={actionLoading}
                             >
-                              Remove
+                              Disable Monitoring
+                            </button>
+                          )}
+
+                          {canManageAll && (
+                            <button
+                              type="button"
+                              className="btn btn-danger-outline btn-xs"
+                              onClick={() =>
+                                setConfirmModal({
+                                  open: true,
+                                  action: 'unregister',
+                                  network: net,
+                                  device: null,
+                                  reason: '',
+                                  targetBssid: net.bssid,
+                                  targetSsid: net.ssid,
+                                })
+                              }
+                              disabled={actionLoading}
+                            >
+                              Unregister
                             </button>
                           )}
                         </div>
@@ -929,332 +995,380 @@ export const AdminDashboardView = ({
         )}
       </section>
 
-      {/* 4. Network Details / Security Overview Section */}
-      <section className="panel admin-section" id="network-details-section">
+      {/* C. Unregistered Network Review (Compact Secondary Section) */}
+      <section className="panel admin-section admin-compact-section" aria-label="Unregistered Networks Requiring Review">
         <div className="admin-section-header">
           <div className="section-title-wrap">
-            <h3 className="section-title">Network Details & Security Overview</h3>
+            <h3 className="section-title">Unregistered Networks Requiring Review</h3>
             <p className="section-subtitle">
-              Detailed parameters, channel metrics, and security assessment for the selected network
+              Scanner-detected access points absent from the registered inventory ({unregisteredScannedNetworks.length})
             </p>
           </div>
-
-          {selectedNetwork && typeof setActiveView === 'function' && (
-            <div className="section-actions-wrap">
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => navigateTo('Live Monitor')}
-                title="Inspect in Live Monitor"
-              >
-                Live Monitor
-              </button>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => navigateTo('ML Engine')}
-                title="Inspect in ML Engine"
-              >
-                ML Engine
-              </button>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => navigateTo('Network Recommendations')}
-                title="View recommendations"
-              >
-                Recommendations
-              </button>
-            </div>
+          {typeof setActiveView === 'function' && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => navigateTo('WiFi Scan')}
+            >
+              Open Wi-Fi Scan &rarr;
+            </button>
           )}
         </div>
 
-        {selectedNetwork ? (
-          <div className="network-details-container">
-            {/* Network Hero Card */}
-            <div className="net-hero-card">
-              <div className="net-hero-main">
-                <div className="net-hero-icon">
-                  <IconWifi />
-                </div>
-                <div className="net-hero-info">
-                  <h4>{selectedNetwork.ssid || 'Hidden Network'}</h4>
-                  <div className="net-hero-sub">
-                    <span className="mono-text">{selectedNetwork.bssid}</span>
-                    {selectedNetwork.vendor && selectedNetwork.vendor !== 'Unknown' && (
-                      <span className="vendor-pill">{selectedNetwork.vendor}</span>
-                    )}
-                  </div>
-                </div>
-                <div className="net-hero-badge">
-                  {selectedNetwork.is_my_network || selectedNetwork.status === 'MY_NETWORK' ? (
-                    <span className="badge badge-success">My Network</span>
-                  ) : selectedNetwork.status === 'AUTHORIZED' ? (
-                    <span className="badge badge-info">Authorized</span>
-                  ) : (
-                    <span className="badge badge-warning">Unknown / Rogue</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="net-hero-actions">
-                {selectedNetwork.status !== 'UNKNOWN' && !selectedNetwork.is_monitored && canManageAll && (
-                  <button
-                    className="btn btn-secondary btn-xs"
-                    onClick={() => handleSetMonitored(selectedNetwork.bssid)}
-                    disabled={loading}
-                  >
-                    Set as Primary Monitored AP
-                  </button>
-                )}
-                {selectedNetwork.is_monitored && (
-                  <span className="badge badge-primary">Primary Monitored Network</span>
-                )}
-              </div>
-            </div>
-
-            {/* Network Metric Specs Grid */}
-            <div className="net-specs-grid">
-              <div className="spec-item">
-                <span className="spec-label">Signal Strength</span>
-                <span className="spec-val">
-                  {selectedNetwork.signal ? `${selectedNetwork.signal} dBm` : 'N/A'}
-                </span>
-              </div>
-              <div className="spec-item">
-                <span className="spec-label">Channel & Band</span>
-                <span className="spec-val">
-                  Channel {selectedNetwork.channel || 'Auto'}
-                  {selectedNetwork.frequency ? ` (${selectedNetwork.frequency})` : ''}
-                </span>
-              </div>
-              <div className="spec-item">
-                <span className="spec-label">Security Protocol</span>
-                <span className="spec-val">
-                  {selectedNetwork.security || selectedNetwork.security_type || 'Unknown'}
-                </span>
-              </div>
-              <div className="spec-item">
-                <span className="spec-label">Authorization Status</span>
-                <span className="spec-val">
-                  {selectedNetwork.is_my_network || selectedNetwork.status === 'MY_NETWORK'
-                    ? 'Authorized (My Network)'
-                    : selectedNetwork.status === 'AUTHORIZED'
-                    ? 'Authorized Access Point'
-                    : 'Unregistered / Unknown'}
-                </span>
-              </div>
-            </div>
-
-            {/* Security Assessment & Observations */}
-            <div className="net-security-assessment">
-              <h4 className="assessment-title">Security Observations</h4>
-              <div className="assessment-cards-grid">
-                {/* Protocol Security Observation */}
-                {(!selectedNetwork.security || selectedNetwork.security.toLowerCase().includes('open') || selectedNetwork.security.toLowerCase().includes('none')) ? (
-                  <div className="assessment-card warn">
-                    <IconAlertTriangle />
-                    <div className="assessment-text">
-                      <strong>Open / Unencrypted Network</strong>
-                      <p>This network operates without 802.11 link-layer encryption. Transmitted frames are vulnerable to eavesdropping.</p>
-                    </div>
-                  </div>
-                ) : selectedNetwork.security.toLowerCase().includes('wep') ? (
-                  <div className="assessment-card warn">
-                    <IconAlertTriangle />
-                    <div className="assessment-text">
-                      <strong>Legacy WEP Encryption</strong>
-                      <p>WEP has known cryptographic vulnerabilities and should be upgraded to WPA2-AES or WPA3.</p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="assessment-card ok">
-                    <IconCheck />
-                    <div className="assessment-text">
-                      <strong>Robust Encryption Standard</strong>
-                      <p>Network protects over-the-air communication using {selectedNetwork.security}.</p>
-                    </div>
-                  </div>
-                )}
-
-                {/* Authorization Observation */}
-                {selectedNetwork.status === 'UNKNOWN' ? (
-                  <div className="assessment-card info">
-                    <IconInfo />
-                    <div className="assessment-text">
-                      <strong>Unregistered Transmitter</strong>
-                      <p>This BSSID is not in your registered inventory. If this belongs to your organization, click "Authorize Network".</p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="assessment-card ok">
-                    <IconShield />
-                    <div className="assessment-text">
-                      <strong>Verified Organization AP</strong>
-                      <p>Registered in administrator inventory as authorized network infrastructure.</p>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
+        {unregisteredScannedNetworks.length === 0 ? (
+          <div className="admin-compact-empty">
+            {scannerHasData
+              ? 'All scanner-detected access points are currently registered in the managed inventory.'
+              : 'No scanner results available for review. Run a wireless scan on the Wi-Fi Scan page to discover nearby access points.'}
           </div>
         ) : (
-          <div className="admin-empty-state">
-            <div className="empty-icon">
-              <IconInfo />
-            </div>
-            <h4>No Network Selected</h4>
-            <p>
-              Select a network from the Detected Networks table above to inspect its signal metrics, channel configuration, security posture, and security observations.
-            </p>
-            {networks.length > 0 && (
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => setSelectedNetwork(networks[0])}
-              >
-                Inspect First Detected Network ({networks[0].ssid || networks[0].bssid})
-              </button>
-            )}
+          <div className="admin-table-container admin-compact-table-wrap">
+            <table className="admin-table admin-compact-table">
+              <thead>
+                <tr>
+                  <th>SSID</th>
+                  <th>BSSID</th>
+                  <th>Vendor</th>
+                  <th>Signal</th>
+                  <th style={{ textAlign: 'right' }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {unregisteredScannedNetworks.map(net => (
+                  <tr key={net.bssid}>
+                    <td>
+                      <span className="ssid-name">{net.ssid || 'Hidden Network'}</span>
+                    </td>
+                    <td className="mono-text">{net.bssid}</td>
+                    <td>{net.vendor && net.vendor !== 'Unknown Vendor' ? net.vendor : 'Unknown'}</td>
+                    <td className="mono-text">{net.signal ? `${net.signal} dBm` : 'N/A'}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      {canManageNetworks ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-xs"
+                          onClick={() => openRegisterModal(net)}
+                          disabled={actionLoading}
+                        >
+                          Register
+                        </button>
+                      ) : (
+                        <span className="admin-muted-text">Review Only</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </section>
 
-      {/* 5. Connected Devices Section */}
-      <section className="panel admin-section">
-        <div className="admin-section-header">
-          <div className="section-title-wrap">
-            <h3 className="section-title">Connected Devices</h3>
-            <p className="section-subtitle">
-              Live authenticated client monitoring on authorized access point
-            </p>
-          </div>
-        </div>
-
-        {!isRouterConfigured ? (
-          <div className="admin-info-banner banner-warning">
-            <div className="banner-icon">
-              <IconAlertTriangle />
-            </div>
-            <div className="banner-content">
-              <h4>Router integration is not configured. Live connected-device monitoring is unavailable.</h4>
-              <p>
-                Connected-client monitoring and infrastructure-side device access control (Allow, Block, Disconnect) require an active router or access-point management API (such as OpenWrt, MikroTik RouterOS, or UniFi). Passive Wi-Fi scanning cannot inspect internal AP association tables or inject frame-level disconnections.
+      {/* D & E: Administrative Configuration & Infrastructure Grid */}
+      <div className="admin-two-col-grid">
+        {/* D. Monitoring Management */}
+        <section className="panel admin-section" aria-label="Monitoring Management">
+          <div className="admin-section-header">
+            <div className="section-title-wrap">
+              <h3 className="section-title">Monitoring Management</h3>
+              <p className="section-subtitle">
+                Administrative target assignment (separate from live packet capture)
               </p>
             </div>
           </div>
-        ) : devicesData?.devices?.length > 0 ? (
-          <div className="admin-table-container">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>Device / Hostname</th>
-                  <th>MAC Address</th>
-                  <th>IP Address</th>
-                  <th>Status</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {devicesData.devices.map(dev => (
-                  <tr key={dev.mac_address}>
-                    <td><strong>{dev.hostname || dev.device_name || 'Unknown Device'}</strong></td>
-                    <td className="mono-text">{dev.mac_address}</td>
-                    <td className="mono-text">{dev.ip_address || 'DHCP Assigned'}</td>
-                    <td>
-                      <span className={`badge ${dev.status === 'BLOCKED' ? 'badge-danger' : dev.status === 'AUTHORIZED' ? 'badge-success' : 'badge-warning'}`}>
-                        {dev.status}
-                      </span>
-                    </td>
-                    <td style={{ textAlign: 'right' }}>
-                      <div className="action-buttons-inline">
-                        {dev.status !== 'AUTHORIZED' && canAllowDevice && (
-                          <button
-                            className="btn btn-secondary btn-xs"
-                            onClick={() => handleAllowDevice(dev.mac_address, dev.hostname, dev.network_bssid)}
-                          >
-                            Allow
-                          </button>
-                        )}
-                        {dev.status !== 'BLOCKED' && canBlockDevice && (
-                          <button
-                            className="btn btn-danger-outline btn-xs"
-                            onClick={() => setConfirmModal({
-                              open: true,
-                              action: 'block',
-                              device: dev,
-                              reason: '',
-                              targetBssid: dev.network_bssid,
-                              targetSsid: dev.network_ssid,
-                            })}
-                          >
-                            Block
-                          </button>
-                        )}
-                        {canDisconnectDevice && (
-                          <button
-                            className="btn btn-secondary btn-xs"
-                            onClick={() => setConfirmModal({
-                              open: true,
-                              action: 'disconnect',
-                              device: dev,
-                              reason: '',
-                              targetBssid: dev.network_bssid,
-                              targetSsid: dev.network_ssid,
-                            })}
-                          >
-                            Disconnect
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="admin-empty-state">
-            <p>No active client devices currently connected to the monitored access point.</p>
-          </div>
-        )}
-      </section>
 
-      {/* 6. Recent Administrative Activity Section */}
-      <section className="panel admin-section">
+          <div className="admin-kv-grid">
+            <div className="admin-kv-item">
+              <span className="admin-kv-label">Configured Monitoring Target</span>
+              <strong className="admin-kv-val">
+                {monitoredNetwork ? monitoredNetwork.ssid : 'None Assigned'}
+              </strong>
+            </div>
+
+            <div className="admin-kv-item">
+              <span className="admin-kv-label">Target BSSID</span>
+              <strong className="admin-kv-val mono-text">
+                {monitoredNetwork?.bssid || 'N/A'}
+              </strong>
+            </div>
+
+            <div className="admin-kv-item">
+              <span className="admin-kv-label">Monitoring Assignment Status</span>
+              <strong className="admin-kv-val">
+                <span className={`badge ${monitoredNetwork ? 'badge-primary' : 'badge-warning'}`}>
+                  {monitoredNetwork ? 'Target Assigned' : 'Unassigned'}
+                </span>
+              </strong>
+            </div>
+
+            <div className="admin-kv-item">
+              <span className="admin-kv-label">Configuration Timestamp</span>
+              <strong className="admin-kv-val mono-text">
+                {overviewData?.monitoring_config_timestamp
+                  ? formatDateTime(overviewData.monitoring_config_timestamp)
+                  : monitoredNetwork?.registered_at
+                  ? formatDateTime(monitoredNetwork.registered_at)
+                  : 'Not recorded'}
+              </strong>
+            </div>
+          </div>
+
+          <div className="admin-runtime-notice">
+            <span className="admin-kv-label">Active Capture State:</span>{' '}
+            <strong>
+              {captureActive
+                ? `Active packet capture running${monitoringInterface ? ` (${monitoringInterface})` : ''}`
+                : scannerActive
+                ? 'Spectrum scanner active (packet capture idle)'
+                : 'Packet capture is not running'}
+            </strong>
+            <span className="admin-muted-text">
+              {' '}— Setting a monitoring target records administrative preference only; packet capture is controlled in Live Monitor.
+            </span>
+          </div>
+
+          {canManageNetworks && (
+            <div className="admin-inline-controls">
+              <select
+                className="admin-select"
+                value={effectiveTargetBssid}
+                onChange={e => setSelectedTargetBssid(e.target.value)}
+                disabled={managedNetworks.length === 0 || actionLoading}
+                aria-label="Select monitoring target network"
+              >
+                {managedNetworks.length === 0 ? (
+                  <option value="">No registered networks available</option>
+                ) : (
+                  managedNetworks.map(net => (
+                    <option key={net.bssid} value={net.bssid}>
+                      {net.ssid} ({net.bssid})
+                    </option>
+                  ))
+                )}
+              </select>
+
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => handleSetMonitored(effectiveTargetBssid)}
+                disabled={!effectiveTargetBssid || actionLoading || managedNetworks.length === 0}
+              >
+                Set Monitoring Target
+              </button>
+
+              {monitoredNetwork && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleDisableMonitoring}
+                  disabled={actionLoading}
+                >
+                  Disable Monitoring
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* E. Infrastructure / Router Management */}
+        <section className="panel admin-section" aria-label="Infrastructure / Router Management">
+          <div className="admin-section-header">
+            <div className="section-title-wrap">
+              <h3 className="section-title">Infrastructure / Router Management</h3>
+              <p className="section-subtitle">
+                Access point controller &amp; router management integration status
+              </p>
+            </div>
+          </div>
+
+          <div className="admin-kv-grid">
+            <div className="admin-kv-item">
+              <span className="admin-kv-label">Router Integration Status</span>
+              <strong className="admin-kv-val">
+                <span className={`badge ${isRouterConfigured ? 'badge-success' : 'badge-warning'}`}>
+                  {isRouterConfigured ? 'Configured' : 'Not Configured'}
+                </span>
+              </strong>
+            </div>
+
+            <div className="admin-kv-item">
+              <span className="admin-kv-label">Router Type</span>
+              <strong className="admin-kv-val">
+                {isRouterConfigured && routerStatus.router_type !== 'unconfigured'
+                  ? routerStatus.router_type
+                  : 'None'}
+              </strong>
+            </div>
+
+            <div className="admin-kv-item">
+              <span className="admin-kv-label">Connection Status</span>
+              <strong className="admin-kv-val">
+                {isRouterConfigured
+                  ? devicesData?.router_status || routerStatus.status || 'Configured'
+                  : 'Not Connected'}
+              </strong>
+            </div>
+
+            <div className="admin-kv-item">
+              <span className="admin-kv-label">Connected-Device Availability</span>
+              <strong className="admin-kv-val">
+                {isRouterConfigured && devicesData?.router_status === 'CONNECTED'
+                  ? `${devicesData?.active_count ?? 0} Active Client(s)`
+                  : 'Unavailable'}
+              </strong>
+            </div>
+          </div>
+
+          {!isRouterConfigured ? (
+            <div className="admin-info-banner banner-warning" style={{ marginTop: '12px' }}>
+              <div className="banner-icon">
+                <IconAlertTriangle />
+              </div>
+              <div className="banner-content">
+                <p style={{ margin: 0, fontWeight: 600 }}>
+                  Router integration is not configured. Infrastructure-level connected-device management is unavailable.
+                </p>
+              </div>
+            </div>
+          ) : devicesData?.devices?.length > 0 ? (
+            <div className="admin-table-container" style={{ marginTop: '12px' }}>
+              <table className="admin-table admin-compact-table">
+                <thead>
+                  <tr>
+                    <th>Device</th>
+                    <th>MAC Address</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {devicesData.devices.map(dev => (
+                    <tr key={dev.mac_address}>
+                      <td>
+                        <strong>{dev.hostname || dev.device_name || 'Unknown Device'}</strong>
+                      </td>
+                      <td className="mono-text">{dev.mac_address}</td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            dev.authorization_status === 'BLOCKED' || dev.status === 'BLOCKED'
+                              ? 'badge-danger'
+                              : dev.authorization_status === 'AUTHORIZED' || dev.status === 'AUTHORIZED'
+                              ? 'badge-success'
+                              : 'badge-warning'
+                          }`}
+                        >
+                          {dev.authorization_status || dev.status || 'UNKNOWN'}
+                        </span>
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <div className="action-buttons-inline">
+                          {(dev.authorization_status || dev.status) !== 'AUTHORIZED' && canAllowDevice && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={() => handleAllowDevice(dev.mac_address, dev.device_name, dev.network_bssid)}
+                            >
+                              Allow
+                            </button>
+                          )}
+                          {(dev.authorization_status || dev.status) !== 'BLOCKED' && canBlockDevice && (
+                            <button
+                              type="button"
+                              className="btn btn-danger-outline btn-xs"
+                              onClick={() =>
+                                setConfirmModal({
+                                  open: true,
+                                  action: 'block',
+                                  network: null,
+                                  device: dev,
+                                  reason: '',
+                                  targetBssid: dev.network_bssid,
+                                  targetSsid: '',
+                                })
+                              }
+                            >
+                              Block
+                            </button>
+                          )}
+                          {canDisconnectDevice && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={() =>
+                                setConfirmModal({
+                                  open: true,
+                                  action: 'disconnect',
+                                  network: null,
+                                  device: dev,
+                                  reason: '',
+                                  targetBssid: dev.network_bssid,
+                                  targetSsid: '',
+                                })
+                              }
+                            >
+                              Disconnect
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="admin-compact-empty" style={{ marginTop: '12px' }}>
+              {devicesData?.message || 'Router configured; zero active client sessions currently reported.'}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* F. Administrative Activity Log */}
+      <section className="panel admin-section" aria-label="Administrative Activity Log">
         <div className="admin-section-header">
           <div className="section-title-wrap">
-            <h3 className="section-title">Recent Administrative Activity</h3>
+            <h3 className="section-title">Administrative Activity Log</h3>
             <p className="section-subtitle">
-              Audit trail of administrative actions, network registrations, and router events
+              Audit trail of network registration, removal, monitoring configuration, and authentication events
             </p>
           </div>
         </div>
 
-        {activityEvents.length === 0 ? (
+        {auditLogs.length === 0 ? (
           <div className="admin-empty-state">
-            <p>No administrative or router activity records logged yet.</p>
+            <p>No administrative audit records have been recorded yet.</p>
           </div>
         ) : (
           <div className="admin-table-container">
-            <table className="admin-table">
+            <table className="admin-table admin-compact-table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>Network / Device</th>
+                  <th>Timestamp</th>
+                  <th>Administrator</th>
                   <th>Action</th>
-                  <th>Result</th>
+                  <th>Target</th>
+                  <th>Details</th>
                 </tr>
               </thead>
               <tbody>
-                {activityEvents.map((evt, idx) => (
-                  <tr key={evt.id || idx}>
-                    <td className="mono-text">{formatDateTime(evt.timestamp)}</td>
+                {auditLogs.map((entry, idx) => (
+                  <tr key={entry.id || idx}>
+                    <td className="mono-text">{formatDateTime(entry.timestamp)}</td>
                     <td>
-                      <strong>{evt.target_ssid || evt.target_bssid || evt.target_mac || 'System'}</strong>
+                      <strong>{entry.actor || 'system'}</strong>
+                      {entry.role && (
+                        <span className="vendor-pill" style={{ marginLeft: '6px' }}>
+                          {entry.role}
+                        </span>
+                      )}
                     </td>
                     <td>
-                      <span className="badge badge-info badge-xs">
-                        {evt.event || evt.action || 'ADMIN_ACTION'}
-                      </span>
+                      <span className="badge badge-info badge-xs">{entry.action}</span>
                     </td>
-                    <td>{evt.details || evt.result || 'Success'}</td>
+                    <td className="mono-text">{entry.target_entity || '—'}</td>
+                    <td className="admin-audit-details">{formatAuditDetails(entry.details)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1263,28 +1377,36 @@ export const AdminDashboardView = ({
         )}
       </section>
 
-      {/* Register Network Modal */}
-      {registerModal.open && (
+      {/* Register / View / Edit Managed Network Modal */}
+      {networkModal.open && (
         <div className="admin-modal-overlay">
           <div className="admin-modal-card">
             <div className="admin-modal-header">
-              <h4>Register Authorized Wi-Fi Network</h4>
+              <h4>
+                {networkModal.mode === 'edit'
+                  ? canManageNetworks
+                    ? 'View / Edit Managed Network'
+                    : 'Managed Network Details'
+                  : 'Register Network in Inventory'}
+              </h4>
               <button
+                type="button"
                 className="modal-close-btn"
-                onClick={() => setRegisterModal({ open: false, bssid: '', ssid: '', isMyNetwork: true, notes: '', securityType: '' })}
+                onClick={() => setNetworkModal(prev => ({ ...prev, open: false }))}
               >
                 <IconX />
               </button>
             </div>
 
-            <form onSubmit={handleRegisterNetwork} className="admin-modal-form">
+            <form onSubmit={handleSaveNetwork} className="admin-modal-form">
               <div className="form-group">
                 <label>BSSID (MAC Address)</label>
                 <input
                   type="text"
                   placeholder="e.g. 00:11:22:33:44:55"
-                  value={registerModal.bssid}
-                  onChange={e => setRegisterModal(prev => ({ ...prev, bssid: e.target.value }))}
+                  value={networkModal.bssid}
+                  onChange={e => setNetworkModal(prev => ({ ...prev, bssid: e.target.value }))}
+                  disabled={networkModal.mode === 'edit' || !canManageNetworks}
                   required
                 />
               </div>
@@ -1294,19 +1416,21 @@ export const AdminDashboardView = ({
                 <input
                   type="text"
                   placeholder="e.g. Corp_Secure_WiFi"
-                  value={registerModal.ssid}
-                  onChange={e => setRegisterModal(prev => ({ ...prev, ssid: e.target.value }))}
+                  value={networkModal.ssid}
+                  onChange={e => setNetworkModal(prev => ({ ...prev, ssid: e.target.value }))}
+                  disabled={!canManageNetworks}
                   required
                 />
               </div>
 
               <div className="form-group">
-                <label>Security Standard</label>
+                <label>Security Type</label>
                 <input
                   type="text"
                   placeholder="e.g. WPA2-Enterprise or WPA3-Personal"
-                  value={registerModal.securityType}
-                  onChange={e => setRegisterModal(prev => ({ ...prev, securityType: e.target.value }))}
+                  value={networkModal.securityType}
+                  onChange={e => setNetworkModal(prev => ({ ...prev, securityType: e.target.value }))}
+                  disabled={!canManageNetworks}
                 />
               </div>
 
@@ -1314,71 +1438,34 @@ export const AdminDashboardView = ({
                 <label>
                   <input
                     type="checkbox"
-                    checked={registerModal.isMyNetwork}
-                    onChange={e => setRegisterModal(prev => ({ ...prev, isMyNetwork: e.target.checked }))}
+                    checked={networkModal.isMyNetwork}
+                    onChange={e => setNetworkModal(prev => ({ ...prev, isMyNetwork: e.target.checked }))}
+                    disabled={!canManageNetworks}
                   />
-                  <span>Mark as Organization-Owned Network ("My Network")</span>
+                  <span>Organization-Owned Network</span>
                 </label>
               </div>
 
               <div className="form-group">
-                <label>Notes / Operational Context</label>
+                <label>Administrative Notes</label>
                 <textarea
                   rows={2}
-                  placeholder="e.g. Main office 5GHz access point"
-                  value={registerModal.notes}
-                  onChange={e => setRegisterModal(prev => ({ ...prev, notes: e.target.value }))}
+                  placeholder="e.g. Building A Floor 2 primary AP"
+                  value={networkModal.notes}
+                  onChange={e => setNetworkModal(prev => ({ ...prev, notes: e.target.value }))}
+                  disabled={!canManageNetworks}
                 />
               </div>
 
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setRegisterModal({ open: false, bssid: '', ssid: '', isMyNetwork: true, notes: '', securityType: '' })}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary btn-sm" disabled={loading}>
-                  Save & Authorize
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Confirmation Modal for Block / Disconnect */}
-      {confirmModal.open && (
-        <div className="admin-modal-overlay">
-          <div className="admin-modal-card">
-            <div className="admin-modal-header">
-              <h4>{confirmModal.action === 'block' ? 'Confirm Device Block' : 'Confirm Device Disconnect'}</h4>
-              <button
-                className="modal-close-btn"
-                onClick={() => setConfirmModal({ open: false, action: null, device: null, reason: '', targetBssid: '', targetSsid: '' })}
-              >
-                <IconX />
-              </button>
-            </div>
-
-            <div className="admin-modal-body">
-              <p>
-                Are you sure you want to {confirmModal.action} device <strong>{confirmModal.device?.mac_address}</strong> ({confirmModal.device?.hostname || 'Unknown Host'})?
-              </p>
-              <p className="modal-warning-sub">
-                This command is executed via the physical router/AP API. No RF deauthentication frames or wireless interference are transmitted.
-              </p>
-
-              {confirmModal.action === 'block' && (
-                <div className="form-group" style={{ marginTop: '12px' }}>
-                  <label>Reason for blocking</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Unauthorized MAC address"
-                    value={confirmModal.reason}
-                    onChange={e => setConfirmModal(prev => ({ ...prev, reason: e.target.value }))}
-                  />
+              {networkModal.mode === 'edit' && (
+                <div className="admin-modal-meta">
+                  <span>
+                    <strong>Registered By:</strong> {networkModal.registeredBy || 'N/A'}
+                  </span>
+                  <span>
+                    <strong>Registered At:</strong>{' '}
+                    {networkModal.registeredAt ? formatDateTime(networkModal.registeredAt) : 'N/A'}
+                  </span>
                 </div>
               )}
 
@@ -1386,17 +1473,109 @@ export const AdminDashboardView = ({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => setConfirmModal({ open: false, action: null, device: null, reason: '', targetBssid: '', targetSsid: '' })}
+                  onClick={() => setNetworkModal(prev => ({ ...prev, open: false }))}
+                >
+                  {canManageNetworks ? 'Cancel' : 'Close'}
+                </button>
+                {canManageNetworks && (
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={actionLoading}>
+                    {networkModal.mode === 'edit' ? 'Save Changes' : 'Register Network'}
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal (Unregister / Block / Disconnect) */}
+      {confirmModal.open && (
+        <div className="admin-modal-overlay">
+          <div className="admin-modal-card">
+            <div className="admin-modal-header">
+              <h4>
+                {confirmModal.action === 'unregister'
+                  ? 'Confirm Network Unregistration'
+                  : confirmModal.action === 'block'
+                  ? 'Confirm Device Block'
+                  : 'Confirm Device Disconnect'}
+              </h4>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() =>
+                  setConfirmModal({
+                    open: false,
+                    action: null,
+                    network: null,
+                    device: null,
+                    reason: '',
+                    targetBssid: '',
+                    targetSsid: '',
+                  })
+                }
+              >
+                <IconX />
+              </button>
+            </div>
+
+            <div className="admin-modal-body">
+              {confirmModal.action === 'unregister' ? (
+                <p>
+                  Remove <strong>{confirmModal.network?.ssid}</strong> (<code>{confirmModal.network?.bssid}</code>) from the managed administrative inventory?
+                </p>
+              ) : (
+                <>
+                  <p>
+                    Are you sure you want to {confirmModal.action} device{' '}
+                    <strong>{confirmModal.device?.mac_address}</strong>?
+                  </p>
+                  <p className="modal-warning-sub">
+                    Command is dispatched exclusively via the configured router management API.
+                  </p>
+                  {confirmModal.action === 'block' && (
+                    <div className="form-group" style={{ marginTop: '12px' }}>
+                      <label>Reason for blocking</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Unauthorized MAC address"
+                        value={confirmModal.reason}
+                        onChange={e => setConfirmModal(prev => ({ ...prev, reason: e.target.value }))}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    setConfirmModal({
+                      open: false,
+                      action: null,
+                      network: null,
+                      device: null,
+                      reason: '',
+                      targetBssid: '',
+                      targetSsid: '',
+                    })
+                  }
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   className="btn btn-danger btn-sm"
-                  onClick={confirmModal.action === 'block' ? handleConfirmBlock : handleConfirmDisconnect}
-                  disabled={loading}
+                  onClick={handleExecuteConfirm}
+                  disabled={actionLoading}
                 >
-                  Confirm {confirmModal.action === 'block' ? 'Block' : 'Disconnect'}
+                  {confirmModal.action === 'unregister'
+                    ? 'Confirm Unregister'
+                    : confirmModal.action === 'block'
+                    ? 'Confirm Block'
+                    : 'Confirm Disconnect'}
                 </button>
               </div>
             </div>

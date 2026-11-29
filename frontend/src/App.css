@@ -3946,6 +3946,14 @@ input:checked + .slider.round:before {
   line-height: 1.35;
 }
 
+.admin-summary-cards .card-value-muted {
+  font-size: 16px;
+  font-weight: 700;
+  font-family: inherit;
+  color: var(--text-muted, #5A7E85);
+  line-height: 1.35;
+}
+
 .admin-summary-cards .card-label {
   font-size: 11px;
   font-weight: 700;
@@ -4684,6 +4692,144 @@ input:checked + .slider.round:before {
   color: var(--text-muted, #5A7E85);
   margin-top: 6px;
   line-height: 1.4;
+}
+
+/* Scoped Administrative Control Panel Extensions */
+.admin-dashboard-page .admin-muted-text {
+  font-size: 12px;
+  color: var(--text-muted, #5A7E85);
+}
+
+.admin-dashboard-page .admin-compact-section {
+  padding: 14px 18px;
+}
+
+.admin-dashboard-page .admin-compact-section .admin-section-header {
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+}
+
+.admin-dashboard-page .admin-compact-empty {
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: var(--surface, #E3F5F5);
+  border: 1px dashed var(--border, #C7DEDF);
+  font-size: 12.5px;
+  color: var(--text-muted, #5A7E85);
+}
+
+.admin-dashboard-page .admin-compact-table-wrap {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.admin-dashboard-page .admin-compact-table th {
+  padding: 8px 12px;
+}
+
+.admin-dashboard-page .admin-compact-table td {
+  padding: 8px 12px;
+  font-size: 12.5px;
+}
+
+.admin-dashboard-page .admin-two-col-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 960px) {
+  .admin-dashboard-page .admin-two-col-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.admin-dashboard-page .admin-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 600px) {
+  .admin-dashboard-page .admin-kv-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.admin-dashboard-page .admin-kv-item {
+  background: var(--surface, #E3F5F5);
+  border: 1px solid var(--border, #C7DEDF);
+  border-radius: 6px;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.admin-dashboard-page .admin-kv-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted, #5A7E85);
+}
+
+.admin-dashboard-page .admin-kv-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong, #18343A);
+  word-break: break-word;
+}
+
+.admin-dashboard-page .admin-runtime-notice {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  background: var(--surface, #E3F5F5);
+  border: 1px solid var(--border, #C7DEDF);
+  font-size: 12px;
+  color: var(--text, #18343A);
+  line-height: 1.4;
+}
+
+.admin-dashboard-page .admin-inline-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.admin-dashboard-page .admin-select {
+  flex: 1;
+  min-width: 200px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #C7DEDF);
+  background: var(--input-bg, #FFFFFF);
+  color: var(--text, #18343A);
+  font-size: 12.5px;
+}
+
+.admin-dashboard-page .admin-audit-details {
+  max-width: 340px;
+  font-size: 12px;
+  color: var(--text-muted, #5A7E85);
+  word-break: break-word;
+}
+
+.admin-dashboard-page .admin-modal-meta {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted, #5A7E85);
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface, #E3F5F5);
+  border: 1px solid var(--border, #C7DEDF);
 }
 
 

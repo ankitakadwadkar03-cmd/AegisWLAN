@@ -316,3 +316,46 @@ def test_rbac_enforcement_on_wifi_endpoints(wifi_admin_client):
         headers=wifi_admin_client.analyst_headers,
     )
     assert resp.status_code == 403
+
+
+def test_clear_monitored_network_and_overview_timestamp(wifi_admin_client):
+    """Verify monitoring target can be assigned, timestamped in overview, and disabled."""
+    test_bssid = "00:11:22:33:44:55"
+    set_resp = wifi_admin_client.post(
+        "/api/admin/wifi/networks/set-monitored",
+        data=json.dumps({"bssid": test_bssid}),
+        content_type="application/json",
+        headers=wifi_admin_client.analyst_headers,
+    )
+    assert set_resp.status_code == 200
+    assert set_resp.get_json()["ok"] is True
+
+    overview = wifi_admin_client.get("/api/admin/wifi/overview", headers=wifi_admin_client.viewer_headers)
+    assert overview.status_code == 200
+    ov_data = overview.get_json()
+    assert ov_data["monitored_network"] is not None
+    assert ov_data["monitored_network"]["bssid"] == test_bssid
+    assert ov_data["monitoring_config_timestamp"] is not None
+
+    # Viewer cannot disable monitoring (HTTP 403)
+    viewer_clear = wifi_admin_client.post(
+        "/api/admin/wifi/networks/clear-monitored",
+        data=json.dumps({}),
+        content_type="application/json",
+        headers=wifi_admin_client.viewer_headers,
+    )
+    assert viewer_clear.status_code == 403
+
+    # Analyst can disable monitoring (HTTP 200)
+    clear_resp = wifi_admin_client.post(
+        "/api/admin/wifi/networks/clear-monitored",
+        data=json.dumps({}),
+        content_type="application/json",
+        headers=wifi_admin_client.analyst_headers,
+    )
+    assert clear_resp.status_code == 200
+    assert clear_resp.get_json()["ok"] is True
+
+    overview_after = wifi_admin_client.get("/api/admin/wifi/overview", headers=wifi_admin_client.viewer_headers)
+    assert overview_after.status_code == 200
+    assert overview_after.get_json()["monitored_network"] is None

@@ -78,6 +78,7 @@ from scanner.adapter_manager import read_adapter_status
 from scanner.network_reader import read_networks
 from scanner.scanner_service import read_scanner_status
 from router_service import (
+    clear_monitored_network,
     get_managed_networks,
     get_managed_network,
     register_managed_network,
@@ -1441,8 +1442,24 @@ def wifi_overview():
     # 5. Recent activity (10 most recent events)
     activity_data = get_activity_log(limit=10)
 
-    # 6. Scanner operational status
+    # 6. Scanner & capture operational status
     scanner_telemetry = read_scanner_status()
+    capture_telemetry = read_capture_status()
+
+    # Latest monitoring target configuration timestamp from audit logs
+    monitoring_config_timestamp = None
+    try:
+        recent_monitor_logs = [
+            entry
+            for entry in get_audit_logs(limit=25)
+            if entry.get("action") in ("SET_MONITORED_NETWORK", "DISABLE_MONITORED_NETWORK")
+        ]
+        if recent_monitor_logs:
+            monitoring_config_timestamp = recent_monitor_logs[0].get("timestamp")
+        elif monitored_net:
+            monitoring_config_timestamp = monitored_net.get("registered_at")
+    except Exception:
+        monitoring_config_timestamp = monitored_net.get("registered_at") if monitored_net else None
 
     # 7. Recorded security alerts
     try:
@@ -1462,7 +1479,9 @@ def wifi_overview():
             "unknown_devices": unknown_count,
         },
         "scanner_status": scanner_telemetry,
+        "capture_status": capture_telemetry,
         "monitored_network": monitored_net,
+        "monitoring_config_timestamp": monitoring_config_timestamp,
         "router_status": {
             "status": router_cfg.get("status", "UNCONFIGURED"),
             "status_message": router_cfg.get("status_message", "Router monitoring is not configured."),
@@ -1503,6 +1522,7 @@ def wifi_networks_list():
             is_monitored = bool(managed_meta.get("is_monitored", 0))
             notes = managed_meta.get("notes") or ""
             registered_at = managed_meta.get("registered_at")
+            registered_by = managed_meta.get("registered_by")
         else:
             status = "UNKNOWN"
             status_label = "Unknown"
@@ -1510,6 +1530,7 @@ def wifi_networks_list():
             is_monitored = False
             notes = ""
             registered_at = None
+            registered_by = None
 
         merged_networks.append({
             "ssid": net.get("ssid") or "Hidden Network",
@@ -1526,6 +1547,7 @@ def wifi_networks_list():
             "is_monitored": is_monitored,
             "is_in_scan": True,
             "registered_at": registered_at,
+            "registered_by": registered_by,
             "notes": notes,
         })
 
@@ -1550,6 +1572,7 @@ def wifi_networks_list():
                 "is_monitored": bool(m.get("is_monitored", 0)),
                 "is_in_scan": False,
                 "registered_at": m.get("registered_at"),
+                "registered_by": m.get("registered_by"),
                 "notes": m.get("notes") or "",
             })
 
@@ -1676,6 +1699,28 @@ def wifi_set_monitored_network():
     return jsonify({
         "ok": True,
         "message": f"Network '{norm_bssid}' set as primary monitored network.",
+    })
+
+
+@admin_bp.post("/wifi/networks/clear-monitored")
+@require_auth
+@require_role("SECURITY_ANALYST")
+def wifi_clear_monitored_network():
+    """Disable/clear the assigned monitoring target across managed networks."""
+    cleared_count = clear_monitored_network()
+    actor = g.user.get("username", "admin")
+    create_audit_log(
+        actor=actor,
+        role=g.user.get("role", "SECURITY_ANALYST"),
+        action="DISABLE_MONITORED_NETWORK",
+        target_entity="monitoring_target",
+        details={"cleared_count": cleared_count},
+        ip_address=request.remote_addr or "127.0.0.1",
+    )
+    return jsonify({
+        "ok": True,
+        "cleared_count": cleared_count,
+        "message": "Monitoring target assignment disabled.",
     })
 
 

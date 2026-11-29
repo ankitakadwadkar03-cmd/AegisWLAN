@@ -275,6 +275,17 @@ def set_monitored_network(bssid: str) -> bool:
     return True
 
 
+def clear_monitored_network() -> int:
+    """Clear the assigned monitoring target across managed networks and active router config."""
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE managed_wifi_networks SET is_monitored = 0 WHERE is_monitored = 1;")
+        cleared = cursor.rowcount
+        cursor.execute("UPDATE router_integration_configs SET target_bssid = NULL WHERE is_active = 1;")
+        conn.commit()
+    return cleared
+
+
 # ============================================================================
 # ROUTER INTEGRATION CONFIGURATION & CLIENT INTERFACE
 # ============================================================================
